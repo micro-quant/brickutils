@@ -1,0 +1,47 @@
+# The repo's CI, on each pull request into aimain and each push to it: the checks that AGENTS.md
+# names, from the repo root. It installs the library's pinned requirements in a venv, runs the
+# tests that aren't marked slow, and builds the wheel, which pip and micropip install. It uses no
+# secrets, and reaches only GitHub and PyPI.
+# The metadata of the bricks that the dagboard.ai app keeps, which its Python bridge computes from
+# pyproject.toml's [tool.bricks] table, is checked in the dagboard.ai workspace, which has the bridge.
+name: ci
+
+on:
+  push:
+    branches: [aimain]
+  pull_request:
+    branches: [aimain]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # The Python that requirements.txt is compiled with, and the one Pyodide's build matches
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: venv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - run: pip install -r requirements.txt pytest
+      # Tests marked slow take more than 5 s each, and stay out of the fast suite
+      - run: python -m pytest -m "not slow"
+      - run: pip wheel --no-deps -w "$RUNNER_TEMP/wheel" .
+      # The guard hook's tests, where the repo has the hook. pytest skips folders that start with a
+      # dot, so the tests above leave them out.
+      - name: guard hook's tests
+        if: hashFiles('.claude/hooks/test_guard.py') != ''
+        run: python -m pytest .claude/hooks
