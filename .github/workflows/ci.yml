@@ -1,7 +1,7 @@
 # The repo's CI, on each pull request into aimain and each push to it: the checks that AGENTS.md
 # names, from the repo root. It installs the library's pinned requirements in a venv, runs the
-# tests that aren't marked slow, and builds the wheel, which pip and micropip install. It uses no
-# secrets, and reaches only GitHub and PyPI.
+# tests that aren't marked slow, the release script's in release/ among them, and builds the wheel,
+# which pip and micropip install. It uses no secrets, and reaches only GitHub and PyPI.
 # The metadata of the bricks that the dagboard.ai app keeps, which its Python bridge computes from
 # pyproject.toml's [tool.bricks] table, is checked in the dagboard.ai workspace, which has the bridge.
 name: ci
