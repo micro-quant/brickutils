@@ -1,0 +1,3 @@
+# What release.py writes here: the release it builds, and the venvs that describe the libraries
+/dist/
+/.build/

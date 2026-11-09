@@ -26,6 +26,8 @@ Humans: start with [README.md](README.md).
 4. **No documents in the repo** but a `README.md`: proposals, plans and notes go in issues.
 5. **Secrets.**
    Never copy a secret value anywhere, and if you find one, report where it is, not what it is.
+   The repo's GitHub Actions secrets are kept in a secret manager, as one dotenv file per repository, and people set them in GitHub from there.
+   Agents never read, print or copy those files or their values.
 
 ## Bricks
 

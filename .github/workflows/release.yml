@@ -1,0 +1,335 @@
+name: release
+
+# Cuts this repo's releases with no person needed. Its libraries carry one version, X.Y.Z, in the
+# Python library's pyproject.toml and the R library's DESCRIPTION, and a release is the commit
+# tagged vX.Y.Z (release/README.md). On each push to aimain that changes the libraries, the samples
+# or the release script, and hourly, it asks release/release.py status what the release needs next:
+# - an untagged version: it tags this commit with its tag, builds the release there with the tag's
+#   own release.py and publishes it as a GitHub release, with the wheel, the R source package,
+#   manifest.json, the samples in samples.zip and the notes, as the repo has each. A tagged version
+#   with no GitHub release yet, such as one a person tagged, is published from its tag the same way;
+# - a tagged version whose bricks changed since: it opens a bump PR from $BRANCH, made by
+#   release.py bump, which chooses the next major, minor or patch by what changed, or resets the
+#   open one onto aimain, so that the changes merged meanwhile go into the same release. The merge
+#   manager merges it like any other agent PR, and the push of that merge releases it.
+# A bump PR left open when no bump is needed any more, as after a person bumped the version, is
+# closed.
+#
+# Whether a changed brick's API broke or only grew is the dagboard.ai workspace's API check, the one
+# the app's editor runs. status exits with 3 when it needs that check, and only then does the run
+# check out the workspace's repo, $WORKSPACE beside this one, install its packages and ask again.
+#
+# The tag and the release are made with GITHUB_TOKEN. The bump branch and PR are made through the
+# merge manager's GitHub App (vars.MERGE_APP_ID, secrets.MERGE_APP_PRIVATE_KEY), because GitHub
+# doesn't start CI for pushes and PRs made with GITHUB_TOKEN, and the workspace's checkout reads its
+# repo with the app too. The bump commit is made through the Git database API, so GitHub signs it
+# for the app. The branch belongs to this workflow, and each run that bumps resets it.
+# Switch: the repository variable RELEASE. "on" releases; "dry-run" builds the release, keeps its
+# files as the run's artifact and logs what it would do, changing nothing; anything else, or unset,
+# turns it off. A manual run works in any mode, but changes nothing unless RELEASE is "on" and its
+# dry_run input is off. Until the app's variable and secret are set, it is off too. A run that is
+# off says why.
+on:
+  push:
+    branches: [aimain]
+    paths: ['brickutils/**', 'pyproject.toml', 'release/**']
+  # A push GitHub delivers late or never is caught within the hour
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build the release and log what would happen, without changing anything
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# One run at a time, each on the latest aimain.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  BRANCH: ai-ul-t-release-bump
+  # The dagboard.ai workspace's repo, beside this one, whose API check compares bricks' APIs
+  WORKSPACE: dagboard
+  NAME: ${{ github.event.repository.name }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - id: switch
+        name: Is it on?
+        env:
+          APP_ID: ${{ vars.MERGE_APP_ID }}
+          HAS_KEY: ${{ secrets.MERGE_APP_PRIVATE_KEY != '' }}
+          MODE: ${{ vars.RELEASE }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          MANUAL_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          off() {
+            echo "::notice title=The release is off::$1"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          [ -n "$APP_ID" ] ||
+            off "The repository variable MERGE_APP_ID, the merge manager's GitHub App's ID, isn't set."
+          [ "$HAS_KEY" = true ] ||
+            off "The repository secret MERGE_APP_PRIVATE_KEY, the merge manager's GitHub App's private key, isn't set."
+          case $MODE in
+            on | dry-run) ;;
+            *)
+              [ "$MANUAL" = true ] ||
+                off "The repository variable RELEASE is '$MODE': set it to on to release, or to dry-run to log what it would do."
+              ;;
+          esac
+          dry=true
+          if [ "$MODE" = on ] && { [ "$MANUAL" != true ] || [ "$MANUAL_DRY_RUN" = false ]; }; then dry=false; fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "dry=$dry" >> "$GITHUB_OUTPUT"
+          [ "$dry" = false ] || echo "::notice title=Dry run::This run builds the release and logs what it would do, changing nothing."
+
+      # Every tag comes with the full history.
+      - if: steps.switch.outputs.run == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: aimain
+          fetch-depth: 0
+
+      # The Python that the libraries' requirements are compiled with, and the one Pyodide's build matches
+      - if: steps.switch.outputs.run == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - id: probe
+        if: steps.switch.outputs.run == 'true'
+        name: Does the release need the API check?
+        run: |
+          code=0
+          python3 release/release.py status > "$RUNNER_TEMP/status.json" || code=$?
+          case $code in
+            0) echo "workspace=false" >> "$GITHUB_OUTPUT" ;;
+            3) echo "workspace=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+
+      # The API check: the workspace, its packages, and the venvs that describe the libraries, kept
+      # in release/.build while their requirements are the same (release.py)
+      - id: workspace-token
+        if: steps.probe.outputs.workspace == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.MERGE_APP_ID }}
+          private-key: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ env.WORKSPACE }}
+          permission-contents: read
+      - if: steps.probe.outputs.workspace == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/${{ env.WORKSPACE }}
+          token: ${{ steps.workspace-token.outputs.token }}
+          path: .workspace
+          persist-credentials: false
+      - if: steps.probe.outputs.workspace == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: .workspace/package-lock.json
+      - if: steps.probe.outputs.workspace == 'true'
+        working-directory: .workspace
+        run: npm ci --no-audit --no-fund
+      - if: steps.probe.outputs.workspace == 'true'
+        uses: actions/cache@v6
+        with:
+          path: release/.build
+          key: release-venvs-${{ hashFiles('requirements.txt', 'py/requirements.txt', '.workspace/common/workers/py/pyproject.toml') }}
+          restore-keys: release-venvs-
+
+      - id: status
+        if: steps.switch.outputs.run == 'true'
+        name: What the release needs
+        env:
+          NEEDS_WORKSPACE: ${{ steps.probe.outputs.workspace }}
+        run: |
+          if [ "$NEEDS_WORKSPACE" = true ]; then
+            python3 release/release.py status --workspace .workspace > "$RUNNER_TEMP/status.json"
+            echo "args=--workspace .workspace" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$RUNNER_TEMP/status.json"
+          jq -r '"version=\(.version)", "tag=\(.tag)", "tagged=\(.tagged)", "bump=\(.changed | length > 0)", "next=\(.next // "")"' \
+            "$RUNNER_TEMP/status.json" >> "$GITHUB_OUTPUT"
+          published=false
+          if [ "$(jq -r .tagged "$RUNNER_TEMP/status.json")" = true ] &&
+            gh release view "$(jq -r .tag "$RUNNER_TEMP/status.json")" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            published=true
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$BRANCH&state=open" --jq '.[0].number // empty')
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
+      - name: Tag and publish the release
+        if: steps.switch.outputs.run == 'true' && steps.status.outputs.published != 'true'
+        env:
+          DRY_RUN: ${{ steps.switch.outputs.dry }}
+          VERSION: ${{ steps.status.outputs.version }}
+          TAG: ${{ steps.status.outputs.tag }}
+          TAGGED: ${{ steps.status.outputs.tagged }}
+        run: |
+          ref=$TAG
+          if [ "$TAGGED" != true ]; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "Dry run: would tag $(git rev-parse HEAD) $TAG."
+              ref=HEAD
+            else
+              git tag "$TAG" HEAD
+              git push origin "refs/tags/$TAG"
+            fi
+          fi
+          tree=$RUNNER_TEMP/tree
+          out=$RUNNER_TEMP/dist
+          assets=$RUNNER_TEMP/assets
+          git worktree add --detach "$tree" "$ref"
+          # The tag's own release.py builds it; this checkout's writes the notes
+          python3 "$tree/release/release.py" build --out "$out"
+          python3 release/release.py notes "$out/manifest.json" > "$RUNNER_TEMP/notes.md"
+          mkdir -p "$assets"
+          # The wheel, the R source package, as the repo has each, and the manifest
+          for file in "$out"/*.whl "$out"/*.tar.gz "$out/manifest.json"; do
+            [ ! -f "$file" ] || cp "$file" "$assets/"
+          done
+          samples=()
+          for folder in dagboards answers; do
+            [ ! -d "$out/$folder" ] || samples+=("$folder")
+          done
+          if [ ${#samples[@]} -gt 0 ]; then
+            (cd "$out" && zip -qr "$assets/samples.zip" "${samples[@]}")
+          fi
+          ls -l "$assets"
+          if [ "$DRY_RUN" = true ]; then
+            { echo "## $NAME $VERSION, as $TAG would publish it"; echo; cat "$RUNNER_TEMP/notes.md"; } >> "$GITHUB_STEP_SUMMARY"
+            echo "Dry run: would publish $TAG with the files above, which the run keeps as its artifact."
+            exit 0
+          fi
+          gh release create "$TAG" "$assets"/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$NAME $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          echo "Published $TAG: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+
+      - if: steps.switch.outputs.dry == 'true' && steps.status.outputs.published != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ steps.status.outputs.version }}
+          path: ${{ runner.temp }}/assets
+          retention-days: 7
+
+      - name: Close a bump PR no longer needed
+        if: steps.switch.outputs.run == 'true' && steps.status.outputs.bump != 'true' && steps.status.outputs.pr != ''
+        env:
+          DRY_RUN: ${{ steps.switch.outputs.dry }}
+          PR: ${{ steps.status.outputs.pr }}
+          VERSION: ${{ steps.status.outputs.version }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: would close #$PR, since $VERSION needs no bump."
+            exit 0
+          fi
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
+            --body "aimain's libraries, $VERSION, need no bump now, so this PR is out of date. Closing it. ([run]($run))"
+          gh pr close "$PR" --repo "$GITHUB_REPOSITORY"
+
+      - id: app
+        if: steps.switch.outputs.dry == 'false' && steps.status.outputs.bump == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.MERGE_APP_ID }}
+          private-key: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Through the Git database API, so the commit is the app's and signed, and its tree is checked
+      # against the one git built here before the branch moves.
+      - name: Open or update the bump PR
+        if: steps.switch.outputs.run == 'true' && steps.status.outputs.bump == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          DRY_RUN: ${{ steps.switch.outputs.dry }}
+          WORKSPACE_ARGS: ${{ steps.status.outputs.args }}
+          PR: ${{ steps.status.outputs.pr }}
+          TAG: ${{ steps.status.outputs.tag }}
+          NEXT: ${{ steps.status.outputs.next }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          repo=repos/$GITHUB_REPOSITORY
+          read -ra args <<< "$WORKSPACE_ARGS"
+          python3 release/release.py bump "${args[@]}"
+          changed=$(jq -r '.changed[] | "- `\(.)`"' "$RUNNER_TEMP/status.json")
+          # bump changes only the libraries' versions, in files git tracks
+          git add -u
+          ! git diff --cached --quiet HEAD || fail "release.py bump changed nothing."
+          git diff --cached HEAD
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: would ${PR:+reset #$PR to }propose $NEXT for the bricks changed since $TAG:"
+            echo "$changed"
+            exit 0
+          fi
+          # An open PR that already bumps these same changes, with a signed commit, keeps its CI
+          if [ -n "$PR" ] &&
+            head=$(gh api "$repo/commits/$BRANCH" --jq '[.commit.tree.sha, .commit.verification.verified] | @tsv') &&
+            [ "$head" = "$(git write-tree)"$'\t'true ]; then
+            echo "#$PR already bumps these changes."
+            exit 0
+          fi
+
+          entries=$RUNNER_TEMP/tree.jsonl
+          : > "$entries"
+          while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+            read -r old_mode mode _ sha status <<< "${meta#:}"
+            if [ "$status" = D ]; then
+              jq -nc --arg p "$path" --arg m "$old_mode" '{path: $p, mode: $m, type: "blob", sha: null}' >> "$entries"
+            else
+              stored=$(git cat-file blob "$sha" | base64 -w0 | jq -Rsc '{content: ., encoding: "base64"}' |
+                gh api -X POST "$repo/git/blobs" --input - --jq .sha) || fail "Couldn't upload $path."
+              [ "$stored" = "$sha" ] || fail "GitHub stored $path differently. Nothing was pushed."
+              jq -nc --arg p "$path" --arg m "$mode" --arg s "$sha" '{path: $p, mode: $m, type: "blob", sha: $s}' >> "$entries"
+            fi
+          done < <(git diff --cached --raw --no-renames --no-abbrev -z HEAD)
+
+          tree=$(jq -s --arg base "$(git rev-parse 'HEAD^{tree}')" '{base_tree: $base, tree: .}' "$entries" |
+            gh api -X POST "$repo/git/trees" --input - --jq .sha) || fail "Couldn't create the tree."
+          [ "$tree" = "$(git write-tree)" ] ||
+            fail "GitHub's tree differs from the one git built from the bump. Nothing was pushed."
+          message="$NAME $NEXT: the version for the bricks changed since $TAG
+
+          $changed"
+          commit=$(jq -n --arg m "$message" --arg t "$tree" --arg p "$(git rev-parse HEAD)" \
+            '{message: $m, tree: $t, parents: [$p]}' | gh api -X POST "$repo/git/commits" --input - --jq .sha) ||
+            fail "Couldn't create the commit."
+          # Reset, not added to: the branch only ever holds the bump on top of aimain
+          if gh api "$repo/git/ref/heads/$BRANCH" > /dev/null 2>&1; then
+            gh api -X PATCH "$repo/git/refs/heads/$BRANCH" -f sha="$commit" -F force=true > /dev/null
+          else
+            gh api -X POST "$repo/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" > /dev/null
+          fi || fail "Couldn't push $BRANCH."
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          title="$NAME $NEXT: bump the version for the bricks changed since $TAG"
+          body="Bumps the libraries to $NEXT, with \`release/release.py bump\`, for the bricks changed since $TAG:"$'\n\n'"$changed"$'\n\n'"Once it merges, the [release workflow]($run) tags the merge \`v$NEXT\` and publishes the GitHub release. The workflow resets this branch whenever more bricks change before then, so don't push to it."
+          if [ -z "$PR" ]; then
+            pr=$(gh pr create --repo "$GITHUB_REPOSITORY" --base aimain --head "$BRANCH" --title "$title" --body "$body")
+            echo "Opened $pr."
+          else
+            gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+            echo "Updated #$PR."
+          fi
