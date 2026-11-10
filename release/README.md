@@ -71,9 +71,11 @@ python release/release.py build [--out <dir>] [--since <ref>] [--python <exe>] [
   Python's `tarfile` writes it with the same time, no owner, fixed modes and its files in order, and gzip with no name or time, so the same files always give the same bytes, and no R is needed;
   it leaves out the `Packaged` line `R CMD build` adds to the `DESCRIPTION`, which names when and by whom;
 - the samples, as they are: `dagboards/`, each a `.dgb` file, with their `index.json`, and `answers/`, the web answers recorded for them;
-- `manifest.json`: the format, `library-release/1`, the version, the commit, whether the libraries or the samples had changes not committed (`dirty`), the previous release, each library's wheel, or the R library's source package (`package`), with its SHA-256, each sample's file with its SHA-256 (`samples`), and the bricks `added`, `changed` and `removed` since the previous release.
+- `source.zip`, the repo as a source, which the dagboard.ai app pins by its SHA-256 and reads the libraries and the samples from: the files of the libraries' folders and the samples' folders, in the repo's layout, those git tracks or would add, but none hidden, none in `__pycache__` and none of this folder.
+  Its entries are in order, each with the same time, so the same files always give the same bytes;
+- `manifest.json`: the format, `library-release/1`, the version, the commit, whether the libraries or the samples had changes not committed (`dirty`), the previous release, each library's wheel, or the R library's source package (`package`), with its SHA-256, each sample's file with its SHA-256 (`samples`), the source archive with its SHA-256 (`source`), and the bricks `added`, `changed` and `removed` since the previous release.
 
-The GitHub release holds the wheel, the source package, `manifest.json`, and the samples in `samples.zip`, as the repo has each.
+The GitHub release holds the wheel, the source package, `manifest.json`, the samples in `samples.zip`, and `source.zip`, as the repo has each.
 The previous release is the newest tag in HEAD's history whose version is older than the libraries', or `<ref>` with `--since`.
 With no tag, every brick is added.
 A shallow clone may lack the tags, so `build` refuses one unless `--since` names the previous release.
