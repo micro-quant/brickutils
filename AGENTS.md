@@ -8,7 +8,7 @@ Humans: start with [README.md](README.md).
 - `brickutils` is the library of standard bricks that every microQuant environment has: Python package `brickutils`, distribution `microquant-brickutils`.
 - A brick is a plain Python function that a dagboard runs as one of its nodes, in a worker on CPython or in the browser on Pyodide.
 - The dagboard.ai app loads this library as one of its default sources.
-- Until its cut-over, this repo is refreshed from microQuant's monorepo, which stays its source of truth: a change made here would be overwritten, so it's made there.
+- This repo is the library's source of truth: bricks change here, and its releases publish them.
 
 ## Hard rules
 
