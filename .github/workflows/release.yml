@@ -6,8 +6,9 @@ name: release
 # or the release script, and hourly, it asks release/release.py status what the release needs next:
 # - an untagged version: it tags this commit with its tag, builds the release there with the tag's
 #   own release.py and publishes it as a GitHub release, with the wheel, the R source package,
-#   manifest.json, the samples in samples.zip and the notes, as the repo has each. A tagged version
-#   with no GitHub release yet, such as one a person tagged, is published from its tag the same way;
+#   manifest.json, the samples in samples.zip, the source archive source.zip and the notes, as the
+#   repo has each. A tagged version with no GitHub release yet, such as one a person tagged, is
+#   published from its tag the same way;
 # - a tagged version whose bricks changed since: it opens a bump PR from $BRANCH, made by
 #   release.py bump, which chooses the next major, minor or patch by what changed, or resets the
 #   open one onto aimain, so that the changes merged meanwhile go into the same release. The merge
@@ -206,8 +207,9 @@ jobs:
           python3 "$tree/release/release.py" build --out "$out"
           python3 release/release.py notes "$out/manifest.json" > "$RUNNER_TEMP/notes.md"
           mkdir -p "$assets"
-          # The wheel, the R source package, as the repo has each, and the manifest
-          for file in "$out"/*.whl "$out"/*.tar.gz "$out/manifest.json"; do
+          # The wheel, the R source package, as the repo has each, the manifest, and the repo's
+          # source archive, which the dagboard.ai app pins
+          for file in "$out"/*.whl "$out"/*.tar.gz "$out/manifest.json" "$out/source.zip"; do
             [ ! -f "$file" ] || cp "$file" "$assets/"
           done
           samples=()
