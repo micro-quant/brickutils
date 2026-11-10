@@ -6,7 +6,7 @@
 - they reshape, filter and combine timeseries;
 - they build lists of dates.
 
-The finance examples (market data feeds, indicators, performance and statistics) are in the `examples` library. In the microQuant monorepo this folder is `userlibs/py/brickutils`, and it is kept in sync with its own `mq` repository.
+The finance examples (market data feeds, indicators, performance and statistics) are in the `examples` library. This repo is the library's home: bricks change here, and its releases publish them.
 
 ## What's in it
 
