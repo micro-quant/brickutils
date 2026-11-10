@@ -1,6 +1,6 @@
 """release.py's tests: the bricks that a release lists as added, changed and removed since the
 previous one, the check that the version moved, bump and the release it chooses, status, the notes,
-and an R library's bricks, version and source package, in both of a repo's layouts, the library at
+and an R library's bricks, version and source package, and the repo's source archive, in both of a repo's layouts, the library at
 its root or in py/ and r/, on git repositories made for each test, with stand-ins for pip and for the
 API check; and, marked slow, a release that pip builds the wheel of."""
 import ast
@@ -287,7 +287,7 @@ def test_the_manifest(repo, tmp_path):
     out = tmp_path / "out"
     assert json.loads((out / "manifest.json").read_text()) == manifest
     wheel = "test_alpha-1.0.1-py3-none-any.whl"
-    assert sorted(path.name for path in out.iterdir()) == ["answers", "dagboards", "manifest.json", wheel]
+    assert sorted(path.name for path in out.iterdir()) == ["answers", "dagboards", "manifest.json", "source.zip", wheel]
     samples = ["answers/mean.json", "dagboards/Mean.dgb", "dagboards/index.json"]
     for path in samples:
         assert (out / path).read_bytes() == (repo.root / path).read_bytes()
@@ -299,6 +299,7 @@ def test_the_manifest(repo, tmp_path):
         "previous": {"tag": "v1.0.0", "version": "1.0.0", "commit": tagged},
         "libraries": [{"name": "alpha", "distribution": "test-alpha", "wheel": wheel, "sha256": hashlib.sha256((out / wheel).read_bytes()).hexdigest()}],
         "samples": [{"path": path, "sha256": hashlib.sha256((out / path).read_bytes()).hexdigest()} for path in samples],
+        "source": {"archive": "source.zip", "sha256": hashlib.sha256((out / "source.zip").read_bytes()).hexdigest()},
         "bricks": {"added": [], "changed": ["alpha/stats.mean"], "removed": []},
     }
 
@@ -306,7 +307,68 @@ def test_the_manifest(repo, tmp_path):
 def test_a_library_at_the_root_has_no_samples(at_root, tmp_path):
     manifest = build(at_root, tmp_path)
     assert (manifest["samples"], manifest["dirty"]) == ([], False)
-    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["manifest.json", "test_alpha-1.0.0-py3-none-any.whl"]
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["manifest.json", "source.zip", "test_alpha-1.0.0-py3-none-any.whl"]
+
+
+# The source archive
+
+
+def source_archive(tmp_path):
+    """The source archive's entries, {path: bytes}, in its order."""
+    with zipfile.ZipFile(tmp_path / "out" / "source.zip") as archive:
+        return {info.filename: archive.read(info) for info in archive.infolist()}
+
+
+def test_the_source_archive_holds_the_libraries_and_the_samples_in_the_repo_s_layout(repo, tmp_path):
+    repo.add_r()
+    build(repo, tmp_path)
+    files = source_archive(tmp_path)
+    assert list(files) == sorted(files)
+    assert list(files) == [
+        "answers/mean.json", "dagboards/Mean.dgb", "dagboards/README.md", "dagboards/index.json",
+        "py/README.md", "py/alpha/__init__.py", "py/alpha/data/prices.csv", "py/alpha/stats/__init__.py", "py/alpha/stats/mean.py",
+        "py/alpha/stats/total.py", "py/alpha/tidy.py", "py/alpha/utils/__init__.py", "py/alpha/utils/frames.py", "py/pyproject.toml",
+        "r/DESCRIPTION", "r/NAMESPACE", "r/R/scale.R", "r/inst/bricks/mean.R", "r/inst/bricks/ts/scaled.R", "r/tests/testthat/test-mean.R",
+    ]
+    assert all(content == (repo.root / path).read_bytes() for path, content in files.items())
+
+
+def test_the_source_archive_of_a_library_at_the_root(at_root, tmp_path):
+    build(at_root, tmp_path)
+    assert "pyproject.toml" in source_archive(tmp_path) and "alpha/stats/mean.py" in source_archive(tmp_path)
+
+
+def test_the_source_archive_leaves_out_hidden_ignored_and_cached_files(repo, tmp_path):
+    repo.write(".gitignore", "*.log\n")
+    repo.write("py/.github/workflows/ci.yml", "on: push\n")
+    repo.write("py/alpha/run.log", "ignored\n")
+    repo.write("py/alpha/__pycache__/mean.cpython-312.pyc", "cached\n")
+    repo.write("notes.txt", "outside the libraries and the samples\n")
+    repo.commit()
+    repo.write("py/alpha/draft.py", brick())
+    repo.remove("py/alpha/tidy.py")
+    build(repo, tmp_path)
+    files = source_archive(tmp_path)
+    assert "py/alpha/draft.py" in files
+    assert not [path for path in files if path.startswith(".") or "/." in path or "__pycache__" in path or path.endswith(".log")]
+    assert "notes.txt" not in files and "py/alpha/tidy.py" not in files
+
+
+def test_the_source_archive_leaves_out_the_release_folder_at_the_root(at_root, tmp_path, monkeypatch):
+    at_root.write("release/release.py", "")
+    at_root.commit()
+    monkeypatch.setattr(release, "HERE", at_root.root / "release")
+    build(at_root, tmp_path)
+    assert not [path for path in source_archive(tmp_path) if path.startswith("release/")]
+
+
+def test_the_same_files_give_the_same_source_archive(repo, tmp_path):
+    first = build(repo, tmp_path / "first")
+    os.utime(repo.root / "py" / "alpha" / "tidy.py", (0, 0))
+    second = build(repo, tmp_path / "second")
+    assert first["source"] == second["source"]
+    with zipfile.ZipFile(tmp_path / "first" / "out" / "source.zip") as archive:
+        assert {info.date_time for info in archive.infolist()} == {(1980, 1, 1, 0, 0, 0)}
 
 
 def test_a_folder_with_other_files_is_refused(repo, tmp_path):
@@ -878,6 +940,7 @@ def test_notes(repo, tmp_path):
     assert "### Removed\n\n- `alpha/stats.total`\n" in text
     assert f"| `{manifest['libraries'][0]['wheel']}` | `{manifest['libraries'][0]['sha256']}` |" in text
     assert "1 sample dagboard, whose files" in text
+    assert f"The source archive, `source.zip`, which the dagboard.ai app pins: SHA-256 `{manifest['source']['sha256']}`." in text
 
 
 def test_the_first_release_s_notes(at_root, tmp_path):

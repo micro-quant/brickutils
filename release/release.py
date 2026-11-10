@@ -19,9 +19,14 @@ build writes a release into <dir>, dist/ beside this script by default, which it
   always give the same bytes and no R is needed;
 - the samples, as they are: dagboards/, each a .dgb file, and their index.json, and answers/, the
   web answers recorded for them;
+- source.zip, the repo as a source, which the dagboard.ai app pins by its SHA-256 and reads the
+  libraries and samples from: the files of the libraries' folders and the samples' as the repo has
+  them, in their layout, none hidden, as a zip whose entries are in order with the same time, so
+  that the same files always give the same bytes;
 - manifest.json: the version, the commit, the previous release, each library's wheel or source
-  package with its SHA-256, each sample's file with its SHA-256, and the bricks added, changed and
-  removed since the previous release, by brick id, <library>/<module.path>, from the diff.
+  package with its SHA-256, each sample's file with its SHA-256, the source archive with its
+  SHA-256, and the bricks added, changed and removed since the previous release, by brick id,
+  <library>/<module.path>, from the diff.
 
 The previous release is the newest release tag in HEAD's history whose version is older than the
 libraries', or <ref> with --since. A brick changed when its module, or a module of its library that
@@ -71,6 +76,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -89,6 +95,12 @@ SAMPLE_FOLDERS = ("dagboards", "answers")
 # A release's tag: vX.Y.Z
 TAG_PREFIX = "v"
 MANIFEST = "manifest.json"
+# The archive of the repo as a source, which the dagboard.ai app pins and reads its libraries and
+# samples from
+SOURCE_ARCHIVE = "source.zip"
+# The time of each of its entries, the earliest a zip can hold, so that the same files always give
+# the same bytes
+SOURCE_TIME = (1980, 1, 1, 0, 0, 0)
 FORMAT = "library-release/1"
 
 # A version as PEP 440 normalizes it, which is how a wheel's file name writes it: X.Y.Z
@@ -694,6 +706,42 @@ def sample_files(root):
     )
 
 
+def source_files(repo, root, folders):
+    """The files of the libraries' folders and the samples' at `root`, by their path from it,
+    sorted, as the source archive holds them: those git tracks, and those it would add, but none
+    hidden, such as .github/, none in __pycache__, and not this folder's, which a library at the root
+    holds too but isn't the library's."""
+    sources = [*folders, *(root / folder for folder in SAMPLE_FOLDERS if (root / folder).is_dir())]
+    paths = sorted({prefix_of(repo, folder) or "." for folder in sources})
+    exclude = [f":(exclude){prefix_of(repo, HERE)}"] if HERE.is_relative_to(root.resolve()) and HERE != root.resolve() else []
+    listed = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths, *exclude).decode().split("\0")
+    base = prefix_of(repo, root)
+    found = set()
+    for path in filter(None, listed):
+        relative = path[len(base):]
+        parts = relative.split("/")
+        if any(part.startswith(".") or part == "__pycache__" for part in parts) or not (root / relative).is_file():
+            continue
+        found.add(relative)
+    return sorted(found)
+
+
+def build_source_archive(repo, root, folders, into):
+    """Builds the repo's source archive, SOURCE_ARCHIVE, in `into`, and gives its path: the files of
+    source_files, at their paths from `root`, in order, each with the same time and a mode of 0755
+    or 0644, so the same files always give the same bytes. The dagboard.ai app pins it by its SHA-256
+    and reads the libraries from their folders in it, and the samples from its dagboards/."""
+    path = Path(into) / SOURCE_ARCHIVE
+    with zipfile.ZipFile(path, "w") as archive:
+        for relative in source_files(repo, root, folders):
+            info = zipfile.ZipInfo(relative, date_time=SOURCE_TIME)
+            info.create_system = 3
+            info.external_attr = (0o100755 if os.access(root / relative, os.X_OK) else 0o100644) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, (root / relative).read_bytes(), compresslevel=6)
+    return path
+
+
 def is_dirty(repo, root, folders):
     """Whether the libraries or the samples at `root` have changes not committed. A library at the
     root holds this folder too, which isn't the library's."""
@@ -738,6 +786,7 @@ def build(out, since=None, python=sys.executable, unbumped=False, root=ROOT):
         (out / path).parent.mkdir(exist_ok=True)
         shutil.copyfile(root / path, out / path)
         samples.append({"path": path, "sha256": sha256(out / path)})
+    source = build_source_archive(repo, root, folders, out)
 
     manifest = {
         "format": FORMAT,
@@ -747,6 +796,7 @@ def build(out, since=None, python=sys.executable, unbumped=False, root=ROOT):
         "previous": previous,
         "libraries": libraries_built,
         "samples": samples,
+        "source": {"archive": source.name, "sha256": sha256(source)},
         "bricks": changes,
     }
     (out / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
@@ -964,6 +1014,9 @@ def notes(manifest):
     samples = sum(sample["path"].endswith(".dgb") for sample in manifest.get("samples", []))
     if samples:
         lines += ["", f"{samples} sample dagboard{'' if samples == 1 else 's'}, whose files `manifest.json` lists with their SHA-256."]
+    source = manifest.get("source")
+    if source:
+        lines += ["", f"The source archive, `{source['archive']}`, which the dagboard.ai app pins: SHA-256 `{source['sha256']}`."]
     return "\n".join(lines) + "\n"
 
 
