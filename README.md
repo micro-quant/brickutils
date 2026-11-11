@@ -104,3 +104,7 @@ Its `[tool.bricks]` table is for the single-user app, which runs bricks in the b
 python3 -m venv .venv && . .venv/bin/activate && pip install pip-tools
 pip-compile && pip install -r requirements.txt
 ```
+
+## Licence
+
+Apache License 2.0: see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

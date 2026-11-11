@@ -12,6 +12,8 @@ name = "microquant-brickutils"
 version = "1.4.11"
 description = "microQuant's utility bricks: casts, dataframe cells, timeseries and dates."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 # The Pythons requirements.txt's pins install on
 requires-python = ">=3.11"
 # requirements.in's packages. Each lower bound is met by requirements.txt's pin and by Pyodide
