@@ -1,0 +1,35 @@
+# Dependabot's version updates, into aimain, the repo's default branch, where every change goes.
+# No target-branch: Dependabot's security updates always go to the default branch, and they follow
+# the options below only when no target-branch is set. Alerts and security updates are switched on
+# in the repo's settings, not here. Dependabot's pull requests come from dependabot/... branches,
+# which a person reviews and merges: the merge manager merges only agents' ai- branches.
+# The nightly vulnerability scan (workflows/vuln-scan.yml) reports what these leave behind.
+version: 2
+updates:
+  # The library's requirements: requirements.txt, which pip-compile pins from requirements.in.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    # pyproject.toml's lower bounds are met by requirements.txt's pins and by Pyodide's builds,
+    # which the browser runs: a new pin within them leaves them as they are.
+    versioning-strategy: "increase-if-necessary"
+    ignore:
+      # Pinned to Pyodide's versions, so a brick computes the same in a worker and in the browser.
+      # They move by hand, with Pyodide; the vulnerability scan still reports them.
+      - dependency-name: "numpy"
+      - dependency-name: "pandas"
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # The workflows' actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]

@@ -1,0 +1,235 @@
+name: vuln-scan
+
+# The nightly vulnerability scan of the library's pinned requirements, requirements.txt, which
+# workers install. pip-audit reads the pins as they are: pip-compile pins every package in full, so
+# it resolves and installs nothing (--no-deps --disable-pip). It asks PyPI, whose advisory data
+# carries the Python Packaging Advisory Database's (PYSEC) and GitHub's (GHSA) advisories. Every
+# advisory counts, whatever its severity, since every pin is what the library runs with, unless
+# the allow list, .github/vuln-allowlist.txt, accepts it.
+# The counted ones go in one issue labelled ci:vulnerability: the report opens it, or rewrites its
+# list and comments when an advisory is new to it, and the first run that audits every pin and
+# finds none left closes it. Every finding is in the run's summary too.
+# In the browser, Pyodide's own builds of the packages it has stand in for these pins: the app that
+# ships them scans those.
+# It needs no secret: only GITHUB_TOKEN, which may write issues in the report job alone, and that
+# job runs only its own script and gh, never pip-audit or the repo's code.
+#
+# The allow list is optional, and only a person adds to it. Each line is an advisory's id or one
+# of its aliases, the day the entry expires, at most 90 days ahead, and why the advisory doesn't
+# apply; a line that starts with # is a comment:
+#   GHSA-xxxx-xxxx-xxxx 2027-01-31 the vulnerable function is never reached: ...
+# An entry that has expired counts again, and one with a problem is ignored and named in the
+# run's summary.
+on:
+  schedule:
+    - cron: '47 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, since each updates the issue; a newer one waits
+concurrency:
+  group: vuln-scan
+  cancel-in-progress: false
+
+env:
+  PIP_AUDIT: pip-audit==2.10.1
+  REQUIREMENTS: requirements.txt
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The Python that requirements.txt is compiled with, as ci.yml uses
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: pip-audit
+        run: |
+          python -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/pip" install --quiet "$PIP_AUDIT"
+          mkdir -p "$RUNNER_TEMP/out"
+          # It exits 1 both when it finds a vulnerability and when it fails, but writes its report
+          # only once it has audited every pin
+          "$RUNNER_TEMP/audit/bin/pip-audit" -r "$REQUIREMENTS" --no-deps --disable-pip \
+            --progress-spinner off --format json --output "$RUNNER_TEMP/out/audit.json" || true
+          if [ ! -s "$RUNNER_TEMP/out/audit.json" ]; then
+            echo "::error::pip-audit didn't finish, so nothing is reported"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: audit
+          path: ${{ runner.temp }}/out/audit.json
+
+  # The summary and the issue, from pip-audit's report and the allow list
+  report:
+    needs: scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/download-artifact@v8
+        with:
+          name: audit
+          path: ${{ runner.temp }}/in
+      - name: Report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUDIT: ${{ runner.temp }}/in/audit.json
+        shell: python3 {0}
+        run: |
+          import datetime, json, os, re, subprocess, urllib.parse
+          from pathlib import Path
+
+          LABEL = "ci:vulnerability"
+          WORKFLOW = ".github/workflows/vuln-scan.yml"
+          ALLOWLIST = ".github/vuln-allowlist.txt"
+          MAX_DAYS = 90
+          # The issue's list of advisories, a hidden comment of their keys
+          MARKER = re.compile(r"<!-- vuln-scan (\{.*?\}) -->", re.S)
+
+          env = os.environ
+          repo, sha, requirements = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"][:12], env["REQUIREMENTS"]
+          run_url = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{env['GITHUB_RUN_ID']}"
+          workflow_url = f"{env['GITHUB_SERVER_URL']}/{repo}/blob/aimain/{WORKFLOW}"
+          today = datetime.datetime.now(datetime.timezone.utc).date()
+          TITLE = f"vuln-scan: known vulnerabilities in {requirements}"
+
+          def gh(method, path, body=None):
+              cmd = ["gh", "api", "--method", method, f"repos/{repo}/{path}"]
+              if body is not None:
+                  cmd += ["--input", "-"]
+              out = subprocess.run(cmd, input=None if body is None else json.dumps(body),
+                                   capture_output=True, text=True, check=True).stdout
+              return json.loads(out) if out.strip() else None
+
+          def cell(text):
+              return str(text).replace("|", "\\|").replace("\n", " ")
+
+          allowed, problems = {}, []
+          path = Path(ALLOWLIST)
+          for number, line in enumerate(path.read_text().splitlines() if path.exists() else [], 1):
+              if not line.strip() or line.lstrip().startswith("#"):
+                  continue
+              parts = line.split(None, 2)
+              try:
+                  expires = datetime.date.fromisoformat(parts[1])
+              except (IndexError, ValueError):
+                  expires = None
+              if len(parts) < 3 or expires is None:
+                  problems.append(f"line {number} needs an advisory, an expiry (YYYY-MM-DD) and a reason")
+              elif expires < today:
+                  problems.append(f"line {number}: {parts[0]} expired on {expires}, so it counts again")
+              elif (expires - today).days > MAX_DAYS:
+                  problems.append(f"line {number}: {parts[0]} expires more than {MAX_DAYS} days ahead")
+              else:
+                  allowed[parts[0]] = parts[2]
+
+          # One finding for each advisory of a pin, which pip-audit can list under each of its ids
+          findings, skipped = [], []
+          for dep in json.loads(Path(env["AUDIT"]).read_text())["dependencies"]:
+              if dep.get("skip_reason"):
+                  skipped.append(f"{dep['name']}: {dep['skip_reason']}")
+                  continue
+              seen = set()
+              for vuln in dep.get("vulns") or []:
+                  ids = [vuln["id"], *(vuln.get("aliases") or [])]
+                  if seen & set(ids):
+                      continue
+                  seen.update(ids)
+                  id_ = next((i for i in ids if i.startswith("GHSA-")), vuln["id"])
+                  findings.append({
+                      "id": id_, "package": dep["name"], "version": dep["version"],
+                      "fixed": ", ".join(vuln.get("fix_versions") or []) or "no version yet",
+                      "allowed": next((allowed[i] for i in ids if i in allowed), None),
+                      "key": f"{id_} {dep['name']} {dep['version']}"})
+          counted = [f for f in findings if f["allowed"] is None]
+          complete = not skipped
+
+          HEAD = ["| Package | Version | Advisory | Fixed in |", "|---|---|---|---|"]
+          def row(f):
+              return (f"| {cell(f['package'])} | {cell(f['version'])} | "
+                      f"[{f['id']}](https://osv.dev/vulnerability/{f['id']}) | {cell(f['fixed'])} |")
+
+          def marker(keys):
+              return f'<!-- vuln-scan {json.dumps({"keys": sorted(keys)})} -->'
+
+          def issue_body():
+              return "\n".join([
+                  f"The nightly vulnerability scan ([vuln-scan.yml]({workflow_url})) finds known "
+                  f"vulnerabilities in `{requirements}`'s pins, at `{sha}` in [this run]({run_url}):", "",
+                  *HEAD, *map(row, counted), "",
+                  f"- **Fix:** a pull request into aimain that upgrades the package in `{requirements}` "
+                  "to a version in Fixed in, and closes this issue. Dependabot may open one.",
+                  f"- **Or accept it:** a person adds the advisory to `{ALLOWLIST}`, with an expiry at "
+                  f"most {MAX_DAYS} days ahead and why it doesn't apply, as vuln-scan.yml says.",
+                  "- Each nightly run rewrites this list, and comments here when an advisory is new to "
+                  "it. The first run that audits every pin and finds none left closes this issue.", "",
+                  marker(f["key"] for f in counted)])
+
+          def update_issue():
+              issues = gh("GET", f"issues?labels={urllib.parse.quote(LABEL)}&state=open&per_page=100") or []
+              issue = next((i for i in issues if "pull_request" not in i
+                            and MARKER.search(i.get("body") or "")), None)
+              if not counted:
+                  if issue and complete:
+                      gh("POST", f"issues/{issue['number']}/comments",
+                         {"body": f"None left at `{sha}`, in [this run]({run_url}). Closing."})
+                      gh("PATCH", f"issues/{issue['number']}", {"state": "closed", "state_reason": "completed"})
+                      return f"closed #{issue['number']}"
+                  return f"#{issue['number']} stays open, since some pins weren't audited" if issue else "no issue"
+              if not issue:
+                  try:
+                      gh("POST", "labels", {"name": LABEL, "color": "B60205", "description":
+                                            "The nightly vulnerability scan (vuln-scan.yml) finds one"})
+                  except subprocess.CalledProcessError:
+                      pass  # it's there already
+                  issue = gh("POST", "issues", {"title": TITLE, "body": issue_body(), "labels": [LABEL]})
+                  return f"opened #{issue['number']}"
+              number = issue["number"]
+              old = set(json.loads(MARKER.search(issue["body"]).group(1)).get("keys", []))
+              gh("PATCH", f"issues/{number}", {"body": issue_body()})
+              new = [f for f in counted if f["key"] not in old]
+              if new:
+                  gh("POST", f"issues/{number}/comments", {"body": "\n".join(
+                      [f"New at `{sha}`, in [this run]({run_url}):", ""]
+                      + [f"- [{f['id']}](https://osv.dev/vulnerability/{f['id']}): {f['package']} "
+                         f"{f['version']}, fixed in {f['fixed']}" for f in new])})
+              return f"updated #{number}" + (f", {len(new)} new" if new else "")
+
+          issue_line = update_issue()
+          lines = ["## Vulnerability scan", "",
+                   f"pip-audit over `{requirements}` at `{sha}`: {len(counted)} advisories count, "
+                   f"{len(findings) - len(counted)} allow-listed: {issue_line}.", ""]
+          if counted:
+              lines += ["### What counts", "", *HEAD, *map(row, counted), ""]
+          if len(findings) > len(counted):
+              lines += ["### Allow-listed", "", "| Package | Version | Advisory | Fixed in | Why |",
+                        "|---|---|---|---|---|"]
+              lines += [f"{row(f)} {cell(f['allowed'])} |" for f in findings if f["allowed"] is not None]
+              lines.append("")
+          if skipped:
+              lines += ["**Not audited**, so this run doesn't close the issue:", ""]
+              lines += [f"- {cell(s)}" for s in skipped] + [""]
+          if problems:
+              lines += [f"**Allow-list entries ignored**, in `{ALLOWLIST}`:", ""]
+              lines += [f"- {cell(p)}" for p in problems] + [""]
+          with open(env["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write("\n".join(lines) + "\n")
+          for p in problems:
+              print(f"::warning::{ALLOWLIST}, {p}")
+          for s in skipped:
+              print(f"::warning::pip-audit didn't audit {s}")
+          print(f"{len(findings)} findings, {len(counted)} count: {issue_line}")
