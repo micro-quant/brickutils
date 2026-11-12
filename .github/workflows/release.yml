@@ -4,20 +4,25 @@ name: release
 # Python library's pyproject.toml and the R library's DESCRIPTION, and a release is the commit
 # tagged vX.Y.Z (release/README.md). On each push to aimain that changes the libraries, the samples
 # or the release script, and hourly, it asks release/release.py status what the release needs next:
-# - an untagged version: it tags this commit with its tag, builds the release there with the tag's
-#   own release.py and publishes it as a GitHub release, with the wheel, the R source package,
-#   manifest.json, the samples in samples.zip, the source archive source.zip and the notes, as the
-#   repo has each. A tagged version with no GitHub release yet, such as one a person tagged, is
-#   published from its tag the same way;
+# - an untagged version whose bricks' descriptions, .dagboard/libraries/<library>.json, are current:
+#   it tags this commit with its tag, so the tag's tree holds them, builds the release there with
+#   the tag's own release.py and publishes it as a GitHub release, with the wheel, the R source
+#   package, manifest.json, the samples in samples.zip, the source archive source.zip and the notes,
+#   as the repo has each. A tagged version with no GitHub release yet, such as one a person tagged,
+#   is published from its tag the same way;
+# - an untagged version whose descriptions aren't current, as after a person set the version, or a
+#   brick changed after its bump merged: it proposes them in a bump PR, the same way;
 # - a tagged version whose bricks changed since: it opens a bump PR from $BRANCH, made by
-#   release.py bump, which chooses the next major, minor or patch by what changed, or resets the
-#   open one onto aimain, so that the changes merged meanwhile go into the same release. The merge
-#   manager merges it like any other agent PR, and the push of that merge releases it.
+#   release.py bump, which chooses the next major, minor or patch by what changed and writes the
+#   bricks' descriptions at that version, or resets the open one onto aimain, so that the changes
+#   merged meanwhile go into the same release. The merge manager merges it like any other agent PR,
+#   and the push of that merge releases it.
 # A bump PR left open when no bump is needed any more, as after a person bumped the version, is
 # closed.
 #
 # Whether a changed brick's API broke or only grew is the dagboard.ai workspace's API check, the one
-# the app's editor runs. status exits with 3 when it needs that check, and only then does the run
+# the app's editor runs, and the workspace's bridge_core writes the bricks' descriptions. status
+# exits with 3 when it needs that check, and only then, or when the run will bump, does the run
 # check out the workspace's repo, $WORKSPACE beside this one, install its packages and ask again.
 #
 # The tag and the release are made with GITHUB_TOKEN. The bump branch and PR are made through the
@@ -33,7 +38,7 @@ name: release
 on:
   push:
     branches: [aimain]
-    paths: ['brickutils/**', 'pyproject.toml', 'release/**']
+    paths: ['brickutils/**', 'pyproject.toml', 'release/**', '.dagboard/**']
   # A push GitHub delivers late or never is caught within the hour
   schedule:
     - cron: '41 * * * *'
@@ -120,13 +125,20 @@ jobs:
           code=0
           python3 release/release.py status > "$RUNNER_TEMP/status.json" || code=$?
           case $code in
-            0) echo "workspace=false" >> "$GITHUB_OUTPUT" ;;
+            0)
+              # A bump writes the bricks' descriptions with the workspace's bridge_core
+              if jq -e '(.changed | length > 0) or (.tagged == false and .described == false)' "$RUNNER_TEMP/status.json" > /dev/null; then
+                echo "workspace=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "workspace=false" >> "$GITHUB_OUTPUT"
+              fi
+              ;;
             3) echo "workspace=true" >> "$GITHUB_OUTPUT" ;;
             *) exit "$code" ;;
           esac
 
-      # The API check: the workspace, its packages, and the venvs that describe the libraries, kept
-      # in release/.build while their requirements are the same (release.py)
+      # The API check and the bricks' descriptions: the workspace, its packages, and the venvs that
+      # describe the libraries, kept in release/.build while their requirements are the same (release.py)
       - id: workspace-token
         if: steps.probe.outputs.workspace == 'true'
         uses: actions/create-github-app-token@v3
@@ -170,7 +182,9 @@ jobs:
             echo "args=--workspace .workspace" >> "$GITHUB_OUTPUT"
           fi
           cat "$RUNNER_TEMP/status.json"
-          jq -r '"version=\(.version)", "tag=\(.tag)", "tagged=\(.tagged)", "bump=\(.changed | length > 0)", "next=\(.next // "")"' \
+          # A bump for the bricks changed since the tag, or for the descriptions of a version to tag
+          jq -r '"version=\(.version)", "tag=\(.tag)", "tagged=\(.tagged)", "described=\(.described)",
+            "bump=\((.changed | length > 0) or (.tagged == false and .described == false))", "next=\(.next // "")"' \
             "$RUNNER_TEMP/status.json" >> "$GITHUB_OUTPUT"
           published=false
           if [ "$(jq -r .tagged "$RUNNER_TEMP/status.json")" = true ] &&
@@ -181,8 +195,12 @@ jobs:
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$BRANCH&state=open" --jq '.[0].number // empty')
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
 
+      # An untagged version only once its bricks' descriptions are current, so that its tag's tree
+      # holds them: until then, the bump PR proposes them
       - name: Tag and publish the release
-        if: steps.switch.outputs.run == 'true' && steps.status.outputs.published != 'true'
+        if: >-
+          steps.switch.outputs.run == 'true' && steps.status.outputs.published != 'true' &&
+          (steps.status.outputs.tagged == 'true' || steps.status.outputs.described == 'true')
         env:
           DRY_RUN: ${{ steps.switch.outputs.dry }}
           VERSION: ${{ steps.status.outputs.version }}
@@ -229,7 +247,9 @@ jobs:
             --title "$NAME $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
           echo "Published $TAG: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
 
-      - if: steps.switch.outputs.dry == 'true' && steps.status.outputs.published != 'true'
+      - if: >-
+          steps.switch.outputs.dry == 'true' && steps.status.outputs.published != 'true' &&
+          (steps.status.outputs.tagged == 'true' || steps.status.outputs.described == 'true')
         uses: actions/upload-artifact@v7
         with:
           name: release-${{ steps.status.outputs.version }}
@@ -270,6 +290,7 @@ jobs:
           DRY_RUN: ${{ steps.switch.outputs.dry }}
           WORKSPACE_ARGS: ${{ steps.status.outputs.args }}
           PR: ${{ steps.status.outputs.pr }}
+          VERSION: ${{ steps.status.outputs.version }}
           TAG: ${{ steps.status.outputs.tag }}
           NEXT: ${{ steps.status.outputs.next }}
         run: |
@@ -278,12 +299,26 @@ jobs:
           read -ra args <<< "$WORKSPACE_ARGS"
           python3 release/release.py bump "${args[@]}"
           changed=$(jq -r '.changed[] | "- `\(.)`"' "$RUNNER_TEMP/status.json")
-          # bump changes only the libraries' versions, in files git tracks
+          if [ -n "$NEXT" ]; then
+            release=v$NEXT
+            subject="$NAME $NEXT: the version for the bricks changed since $TAG"
+            title="$NAME $NEXT: bump the version for the bricks changed since $TAG"
+            what="Bumps the libraries to $NEXT, with \`release/release.py bump\`, which writes the bricks' descriptions at that version too, for the bricks changed since $TAG:"$'\n\n'"$changed"
+          else
+            release=$TAG
+            subject="$NAME $VERSION: the bricks' descriptions for its release"
+            title="$NAME $VERSION: describe the bricks for $TAG"
+            what="Writes the bricks' descriptions of $VERSION, \`.dagboard/libraries/\`, with \`release/release.py bump\`: the release workflow tags $TAG only once they're current, so that its tree holds them."
+          fi
+          # bump changes the libraries' versions, in files git tracks, and writes the bricks'
+          # descriptions, which may be new
           git add -u
+          [ ! -d .dagboard/libraries ] || git add -- .dagboard/libraries
           ! git diff --cached --quiet HEAD || fail "release.py bump changed nothing."
+          # The descriptions show as changed, not line by line (.gitattributes)
           git diff --cached HEAD
           if [ "$DRY_RUN" = true ]; then
-            echo "Dry run: would ${PR:+reset #$PR to }propose $NEXT for the bricks changed since $TAG:"
+            echo "Dry run: would ${PR:+reset #$PR to }propose: $title"
             echo "$changed"
             exit 0
           fi
@@ -313,7 +348,7 @@ jobs:
             gh api -X POST "$repo/git/trees" --input - --jq .sha) || fail "Couldn't create the tree."
           [ "$tree" = "$(git write-tree)" ] ||
             fail "GitHub's tree differs from the one git built from the bump. Nothing was pushed."
-          message="$NAME $NEXT: the version for the bricks changed since $TAG
+          message="$subject
 
           $changed"
           commit=$(jq -n --arg m "$message" --arg t "$tree" --arg p "$(git rev-parse HEAD)" \
@@ -326,8 +361,7 @@ jobs:
             gh api -X POST "$repo/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" > /dev/null
           fi || fail "Couldn't push $BRANCH."
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          title="$NAME $NEXT: bump the version for the bricks changed since $TAG"
-          body="Bumps the libraries to $NEXT, with \`release/release.py bump\`, for the bricks changed since $TAG:"$'\n\n'"$changed"$'\n\n'"Once it merges, the [release workflow]($run) tags the merge \`v$NEXT\` and publishes the GitHub release. The workflow resets this branch whenever more bricks change before then, so don't push to it."
+          body="$what"$'\n\n'"Once it merges, the [release workflow]($run) tags the merge \`$release\` and publishes the GitHub release. The workflow resets this branch whenever more bricks change before then, so don't push to it."
           if [ -z "$PR" ]; then
             pr=$(gh pr create --repo "$GITHUB_REPOSITORY" --base aimain --head "$BRANCH" --title "$title" --body "$body")
             echo "Opened $pr."
