@@ -27,20 +27,34 @@ A brick's API is its inputs and outputs.
 The dagboard.ai workspace's API check, the one the app's editor runs, compares them at the tag and now: a Python brick's from its metadata, as the workspace's `bridge_core.library` describes it, and an R brick's from its roxygen tags.
 It runs only when bricks' code changed since a release, and needs a checkout of the workspace after `npm ci`, `--workspace`, and `node`.
 The description runs in a venv of the Python library's `requirements.txt`, which `release.py` makes in `.build/` here and keeps while they're the same.
-Without `--workspace`, a command that needs the check exits with status 3, so the release workflow checks the workspace out only when it's needed.
+Without `--workspace`, a command that needs the check exits with status 3, as `describe` does (below), so the release workflow checks the workspace out only when it's needed.
+
+## The bricks' descriptions
+
+The commit a release tags holds, for each Python library, its bricks' description at `.dagboard/libraries/<library>.json`, from the repo's root.
+The dagboard.ai app lists a release's bricks from it, since a browser can't import hundreds of bricks to describe them before it lists them.
+An R library has none: the app reads its bricks' roxygen tags.
+It's the file the app's build writes of a library: what `python -m bridge_core.library <folder> --browser` writes, the workspace's description of the library, written without its indents.
+`release.py describe` writes the descriptions with the workspace's `bridge_core`, in the venv the API check uses, so it needs `--workspace` too.
+`bump` writes them after the version, so that a bump's pull request carries them, given `--workspace`: without it, it writes none, and says so.
+A description is current when it names the library and its version, and holds each brick a browser runs, with its code as it is now: the test the app makes of its own description of a library at a commit.
+`status` says whether they are, as `described`, with no workspace, and the release workflow tags a version only once they are.
+`describe` and `bump` refuse a description that isn't current, so the workflow never proposes one that it then wouldn't tag.
+Git shows them as changed rather than line by line, and GitHub folds them as generated (`.gitattributes`).
 
 ## Cutting a release
 
-The release workflow runs on each push to `aimain` that changes the libraries, the samples or this folder, and hourly:
-- **When the version has no tag,** it tags the commit `vX.Y.Z`, builds the release there and publishes it as a GitHub release, with its files and its notes, which list the bricks added, changed and removed.
+The release workflow runs on each push to `aimain` that changes the libraries, the samples, their descriptions or this folder, and hourly:
+- **When the version has no tag** and its bricks' descriptions are current, it tags the commit `vX.Y.Z`, so the tag's tree holds them, builds the release there and publishes it as a GitHub release, with its files and its notes, which list the bricks added, changed and removed.
   It publishes a tagged version that has no GitHub release yet the same way.
-- **When the version is tagged and bricks changed since,** it opens a pull request from `ai-ul-t-release-bump` that sets the next version, made by `release.py bump`, or resets the open one onto `aimain`, so the changes merged while it's open go into the same release.
+- **When the version has no tag and its descriptions aren't current,** as after a person set the version, or a brick changed after its bump merged, it proposes them in the bump's pull request, as below.
+- **When the version is tagged and bricks changed since,** it opens a pull request from `ai-ul-t-release-bump` that sets the next version and writes the bricks' descriptions at it, made by `release.py bump`, or resets the open one onto `aimain`, so the changes merged while it's open go into the same release.
   The merge manager merges it like any agent's pull request, and the run after the merge releases it.
 - **When a bump's pull request is no longer needed,** as after a person bumped the version, it closes it.
 
 It makes the tag and the release with the workflow's own token, and the bump's branch, commit and pull request through the merge manager's GitHub App, so that the pull request's CI runs and its commit is signed.
 It's off, and says why in each run, until the repo has:
-- the app's ID in the variable `MERGE_APP_ID`, and its private key in the secret `MERGE_APP_PRIVATE_KEY`, with the app installed on this repo, with Contents and Pull requests write, and on the dagboard.ai workspace's repo, `dagboard`, beside it, with Contents read, for the API check;
+- the app's ID in the variable `MERGE_APP_ID`, and its private key in the secret `MERGE_APP_PRIVATE_KEY`, with the app installed on this repo, with Contents and Pull requests write, and on the dagboard.ai workspace's repo, `dagboard`, beside it, with Contents read, for the API check and the descriptions;
 - `on` or `dry-run` in the variable `RELEASE`.
 
 With `dry-run`, a run builds the release, keeps its files as the run's artifact, writes its notes in the run's summary and logs what it would tag, publish and propose, but changes nothing.
@@ -50,9 +64,10 @@ While the repo is refreshed from microQuant's monorepo, its versions and their r
 The commands work by hand too, from the repo root:
 
 ```bash
-python release/release.py status [--workspace <dir>]   # the version, whether it's tagged, the bricks changed since, the next version
+python release/release.py status [--workspace <dir>]   # the version, whether it's tagged, the bricks changed since, the next version, whether the descriptions are current
 python release/release.py check [--workspace <dir>]    # whether a version not tagged yet follows what changed since the tag before it
-python release/release.py bump [--workspace <dir>]     # set the libraries to the next version
+python release/release.py bump [--workspace <dir>]     # set the libraries to the next version, and write their descriptions
+python release/release.py describe [--workspace <dir>] # write the Python libraries' descriptions of their bricks
 python release/release.py notes [<manifest.json>]      # a release's notes, in Markdown
 ```
 
@@ -86,7 +101,7 @@ A shallow clone may lack the tags, so `build` refuses one unless `--since` names
   `--unbumped` builds them under that version anyway, for a build that isn't a release.
 - **Nothing here goes into the libraries.** The wheel holds only the library's package, and the source package only the R library's folder.
 - **The script needs only Python 3.11 or later, git, and pip,** which fetches hatchling to build the wheel.
-  The API check, which only `status`, `check` and `bump` run, also needs the workspace, `node` and the Python library's requirements (above).
+  The API check, which only `status`, `check` and `bump` run, also needs the workspace, `node` and the Python library's requirements (above), and the descriptions, which `bump` and `describe` write, need the workspace and the requirements.
 
 ## Tests
 

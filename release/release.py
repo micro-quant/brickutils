@@ -6,6 +6,7 @@ version, and the samples beside them, in dagboards/ and answers/.
     python release/release.py bump [--workspace <dir>] [--python <exe>] [--node <exe>]
     python release/release.py status [--workspace <dir>] [--python <exe>] [--node <exe>]
     python release/release.py check [--workspace <dir>] [--python <exe>] [--node <exe>]
+    python release/release.py describe [--workspace <dir>] [--python <exe>]
     python release/release.py notes [<manifest.json>]
 
 The versions are semver, X.Y.Z, and a release is the commit tagged vX.Y.Z, so that a major means a
@@ -45,12 +46,25 @@ description of the library at the tag and now, or an R brick's roxygen tags. Tha
 bricks' code changed since a release, and needs --workspace, a checkout of the dagboard.ai workspace
 after npm ci, and node, --node; the description runs in a venv of each Python library's
 requirements that --python makes in .build/ here. Without --workspace, a command that needs the
-check exits with status 3, so that a caller fetches the workspace only when it's needed.
+check exits with status 3, so that a caller fetches the workspace only when it's needed. With
+--workspace, bump then writes the libraries' descriptions, as describe does, so that the commit a
+release tags holds the descriptions of its own bricks; without it, it writes none, says so, and
+status says they aren't current.
+
+describe writes, for each Python library, its bricks' description at the repo's root, in
+.dagboard/libraries/<library>.json: the file the dagboard.ai app lists a release's bricks from,
+without importing any of them in the browser. It's what python -m bridge_core.library <folder>
+--browser writes, the command the app's build describes a library with, run with the bridge_core of
+--workspace in the venv the API check uses, without indents, as the app's build keeps it. An R
+library needs none: the app reads its bricks' roxygen tags.
 
 status prints, as JSON, what a release needs next: the libraries' version and its tag, whether the
-tag exists, and if it does, the bricks changed since it and the version a bump gives. An untagged
-version is a release to tag and publish, once check passes; a tagged one with changed bricks needs
-a bump.
+tag exists, and if it does, the bricks changed since it and the version a bump gives, and whether
+the descriptions are current (described). An untagged version is a release to tag and publish, once
+check passes and its descriptions are current; a tagged one with changed bricks needs a bump. A
+description is current when it names the library and its version and holds the bricks a browser
+runs, each with its code as it is now, the test the app makes of its own description of a library
+at a commit. That needs no workspace.
 
 check refuses an untagged version smaller than what changed since the newest tag older than it
 needs, as bump would choose it: so a minor or patch release removes no brick and changes no brick's
@@ -137,6 +151,12 @@ json.dump({brick["path"]: served(brick["info"].get("metadata", {})) for brick in
 """
 # The venvs that describe the libraries, kept while their requirements are the same
 VENVS = HERE / ".build"
+# Where the repo keeps each Python library's description, <library>.json, from its root: the file the
+# dagboard.ai app lists the library's bricks from at a commit, before it imports any of them
+LIBRARY_FILES = Path(".dagboard", "libraries")
+# The command that writes a library's description, as the app's build runs it, with the library's
+# folder, --browser and -o <file> after it
+LIBRARY_COMMAND = ("-m", "bridge_core.library")
 
 # A brick's module defines handle, as bridge_core's importer finds it
 ENTRYPOINT = re.compile(r"^def\s+handle\(.*\).*\:", re.MULTILINE | re.DOTALL)
@@ -803,10 +823,12 @@ def build(out, since=None, python=sys.executable, unbumped=False, root=ROOT):
     return manifest
 
 
-def bump(root=ROOT, api=None):
+def bump(root=ROOT, api=None, describer=None):
     """Sets every library's version to the next release's (next_release), and gives it, or None when
     the version is already a release to tag, newer than every tag's, or no brick changed since the
-    newest. `api` is next_release's, ApiCheck() by default."""
+    newest. Then, given `describer`, writes the Python libraries' descriptions with it
+    (describe_libraries), so that they name the version the release will have. `api` is
+    next_release's, ApiCheck() by default."""
     folders = library_folders(root)
     try:
         version = libraries_version(folders)
@@ -825,15 +847,18 @@ def bump(root=ROOT, api=None):
     if following:
         for folder in folders:
             set_library_version(folder, format_version(following))
+    if describer:
+        describe_libraries(root, describer)
     return following and format_version(following)
 
 
 def status(root=ROOT, api=None):
-    """What a release needs next: {"version", "tag", "tagged", "changed", "next"}. tagged says
-    whether the version's tag is in HEAD's history; when it is, changed lists the bricks changed
-    since it, and next is the version a bump gives, or None when none changed. Refuses a shallow
-    clone, which may lack the tags, and a tag newer than the version. `api` is next_release's,
-    ApiCheck() by default."""
+    """What a release needs next: {"version", "tag", "tagged", "changed", "next", "described"}.
+    tagged says whether the version's tag is in HEAD's history; when it is, changed lists the bricks
+    changed since it, and next is the version a bump gives, or None when none changed. described
+    says whether every Python library's description is current (stale_descriptions), so that a
+    release tagged now holds its bricks' descriptions. Refuses a shallow clone, which may lack the
+    tags, and a tag newer than the version. `api` is next_release's, ApiCheck() by default."""
     folders = library_folders(root)
     version = libraries_version(folders)
     repo = Path(git_text(root, "rev-parse", "--show-toplevel"))
@@ -852,6 +877,7 @@ def status(root=ROOT, api=None):
         "tagged": bool(same),
         "changed": changed,
         "next": following and format_version(following),
+        "described": not stale_descriptions(root),
     }
 
 
@@ -892,6 +918,125 @@ def check(root=ROOT, api=None):
     return result
 
 
+# The bricks' descriptions, which the dagboard.ai app lists a release's bricks from
+
+
+def library_file_path(root, name):
+    """Where the repo at `root` keeps the description of its library `name`."""
+    return Path(root) / LIBRARY_FILES / f"{name}.json"
+
+
+def browser_exclude(folder):
+    """The modules of the Python library at `folder` that a browser can't run, each with what's under
+    it: its pyproject.toml's [tool.bricks] browser-exclude, module paths in its package."""
+    pyproject = tomllib.loads((Path(folder) / "pyproject.toml").read_text())
+    return pyproject.get("tool", {}).get("bricks", {}).get("browser-exclude", [])
+
+
+def code_text(text):
+    """A module's code as bridge_core keeps it in a description, read as text, and as the app
+    compares it: its line ends as \\n."""
+    return re.sub(r"\r\n?", "\n", text)
+
+
+def browser_bricks(folder):
+    """The bricks that the description of the Python library at `folder` holds, {module path in its
+    package: code}: each brick but those of the modules browser-exclude names, and what's under them,
+    which bridge_core.library --browser leaves out."""
+    excluded = browser_exclude(folder)
+    bricks = {}
+    for name, (path, source) in modules_of(files_on_disk(folder)).items():
+        module = name.partition(".")[2]
+        if is_brick(path, source) and not any(module == prefix or module.startswith(prefix + ".") for prefix in excluded):
+            bricks[module] = code_text(source.decode("utf-8", errors="replace"))
+    return bricks
+
+
+def parse_library_file(text):
+    """The description `text` holds, or None when it isn't a library's file: a JSON object with a
+    name, a version and a list of bricks, each with its path and its info."""
+    try:
+        file = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(file, dict) or not isinstance(file.get("bricks"), list):
+        return None
+    if not all(isinstance(brick, dict) and isinstance(brick.get("path"), str) and isinstance(brick.get("info"), dict) for brick in file["bricks"]):
+        return None
+    return file
+
+
+def read_library_file(path):
+    """The description at `path`, or None when there's none or it isn't a library's file."""
+    try:
+        return parse_library_file(Path(path).read_text(encoding="utf-8"))
+    except OSError:
+        return None
+
+
+def is_current(file, folder):
+    """Whether `file`, a description, is current for the Python library at `folder`: it names the
+    library, its distribution and its version, and holds the bricks of browser_bricks, each with
+    its code. That's the test the app makes of its own description of a library at a commit, brick
+    by brick, by code. It doesn't see a change outside a brick's own module that changes its
+    metadata, such as in a module it imports, so bump describes the libraries anew each time."""
+    project = project_of(folder)
+    if file is None or [file.get(key) for key in ("name", "distribution", "version")] != [project[key] for key in ("name", "distribution", "version")]:
+        return False
+    described = {}
+    for brick in file["bricks"]:
+        code = brick["info"].get("code")
+        described[brick["path"]] = code_text(code) if isinstance(code, str) else None
+    return described == browser_bricks(folder)
+
+
+def stale_descriptions(root=ROOT):
+    """The Python libraries at `root` whose description isn't current (is_current), by name, sorted:
+    those with none too."""
+    root = Path(root)
+    stale = []
+    for folder in python_folders(library_folders(root)):
+        name = project_of(folder)["name"]
+        if not is_current(read_library_file(library_file_path(root, name)), folder):
+            stale.append(name)
+    return sorted(stale)
+
+
+def compact_json(file):
+    """A description as the app's build writes it into its assets, without indents, which saves two
+    thirds of a large library's file for the browser that reads it: one line of JSON and a newline,
+    its keys in bridge_core's order, sorted. Only a number may be written otherwise than the app's
+    build writes it, such as 1.0 where JavaScript writes 1, which reads as the same value."""
+    return json.dumps(file, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
+
+
+def describe_libraries(root=ROOT, describer=None):
+    """Writes the description of each Python library at `root` in LIBRARY_FILES, as `describer`
+    gives it, the text of bridge_core.library's file for the library's folder, ApiCheck().library_file
+    by default, without its indents (compact_json), and gives their paths. Refuses, before writing
+    it, a description that isn't current (is_current), such as one of other bricks than this script
+    finds: the release workflow tags a version only once its descriptions are current, so it would
+    otherwise describe it again and again."""
+    describer = describer or ApiCheck().library_file
+    root = Path(root)
+    written = []
+    for folder in python_folders(library_folders(root)):
+        project = project_of(folder)
+        text = describer(folder)
+        file = parse_library_file(text)
+        if not is_current(file, folder):
+            found = sorted(browser_bricks(folder))
+            listed = sorted(brick["path"] for brick in file["bricks"]) if file else None
+            why = (f"it lists {', '.join(listed) or 'no brick'}, where this script finds {', '.join(found) or 'none'}" if file and listed != found
+                   else f"it isn't a file of {project['name']} {project['version']} whose bricks have their code as it is now")
+            raise ReleaseError(f"bridge_core.library's description of {folder} isn't current: {why}")
+        path = library_file_path(root, project["name"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(compact_json(file), encoding="utf-8")
+        written.append(path)
+    return written
+
+
 class ApiCheck:
     """The API changes of bricks since a release (next_release's `api`), by the dagboard.ai
     workspace's API check, from `workspace`, a checkout of it after npm ci: each Python library that
@@ -901,7 +1046,8 @@ class ApiCheck:
     `venvs` and keeps while they're the same; `node` runs release-api.ts. An R brick goes to
     release-api.ts as its code at the release and now, whose roxygen tags it reads as the app's
     build does, so an R library needs no venv or worktree. Without `workspace`, it refuses with
-    NeedsWorkspace."""
+    NeedsWorkspace. library_file describes a library with the workspace's bridge_core, in the same
+    venv, for describe_libraries."""
 
     def __init__(self, python=sys.executable, node="node", venvs=VENVS, workspace=None):
         self.python, self.node, self.venvs = python, node, Path(venvs)
@@ -910,13 +1056,7 @@ class ApiCheck:
     def __call__(self, repo, ref, folders, bricks):
         if not bricks:
             return {}
-        if self.workspace is None:
-            raise NeedsWorkspace(
-                f"The API check of {', '.join(sorted(bricks))} needs the dagboard.ai workspace: give --workspace, a checkout of it after npm ci"
-            )
-        missing = [str(path) for path in (RELEASE_API, *BRIDGE_CORE_PATH) if not (self.workspace / path).exists()]
-        if missing:
-            raise ReleaseError(f"{self.workspace} isn't a checkout of the dagboard.ai workspace: it has no {', '.join(missing)}")
+        self.require_workspace(f"The API check of {', '.join(sorted(bricks))}", (RELEASE_API, *BRIDGE_CORE_PATH))
         names = {project_of(folder)["name"]: folder for folder in folders}
         wanted = {}
         for brick in bricks:
@@ -960,6 +1100,37 @@ class ApiCheck:
             changes.update(json.loads(result.stdout))
         return changes
 
+    def require_workspace(self, what, paths):
+        """Refuses with NeedsWorkspace when there's no workspace, saying that `what` needs it, and when
+        the workspace lacks any of `paths`."""
+        if self.workspace is None:
+            raise NeedsWorkspace(f"{what} needs the dagboard.ai workspace: give --workspace, a checkout of it after npm ci")
+        missing = [str(path) for path in paths if not (self.workspace / path).exists()]
+        if missing:
+            raise ReleaseError(f"{self.workspace} isn't a checkout of the dagboard.ai workspace: it has no {', '.join(missing)}")
+
+    def library_file(self, folder):
+        """The description of the Python library at `folder`, as the app's build writes it: the text
+        that python -m bridge_core.library <folder> --browser writes, with the workspace's
+        bridge_core, in the library's venv, from a folder of its own, so that nothing beside the
+        library is importable from where it runs."""
+        folder = Path(folder)
+        self.require_workspace(f"Describing the bricks of {project_of(folder)['name']}", BRIDGE_CORE_PATH)
+        python = self.venv(folder)
+        with tempfile.TemporaryDirectory(prefix="release-describe-") as scratch:
+            out = Path(scratch) / "library.json"
+            command = [python, *LIBRARY_COMMAND, str(folder.resolve()), "--browser", "-o", str(out)]
+            result = subprocess.run(command, capture_output=True, text=True, env=self.env(), cwd=scratch)
+            if result.returncode != 0 or not out.is_file():
+                raise ReleaseError(f"bridge_core.library couldn't describe {folder}: {result.stderr.strip()}")
+            return out.read_text(encoding="utf-8")
+
+    def env(self):
+        """The environment bridge_core runs in: the workspace's bridge_core and *_pb2 modules on
+        PYTHONPATH, no bytecode written into the library, and UTC, as the bricks run in."""
+        path = [str(self.workspace / part) for part in BRIDGE_CORE_PATH]
+        return {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [*path, os.environ.get("PYTHONPATH")])), "PYTHONDONTWRITEBYTECODE": "1", "TZ": "UTC"}
+
     def venv(self, folder):
         """The Python of the venv that describes the library at `folder`, made if need be."""
         requirements = folder / "requirements.txt"
@@ -982,10 +1153,7 @@ class ApiCheck:
 
     def describe(self, python, folder):
         """The metadata of the bricks of the library at `folder`, by module path in its package."""
-        # Bricks run in UTC, as bridge_core.library's command sets it
-        path = [str(self.workspace / part) for part in BRIDGE_CORE_PATH]
-        env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [*path, os.environ.get("PYTHONPATH")])), "PYTHONDONTWRITEBYTECODE": "1", "TZ": "UTC"}
-        result = subprocess.run([python, "-c", DESCRIBE, str(folder)], capture_output=True, text=True, env=env)
+        result = subprocess.run([python, "-c", DESCRIBE, str(folder)], capture_output=True, text=True, env=self.env())
         if result.returncode != 0:
             raise ReleaseError(f"bridge_core.library couldn't describe {folder}: {result.stderr.strip()}")
         return json.loads(result.stdout)
@@ -1031,14 +1199,16 @@ def main(argv=None):
     bump_parser = commands.add_parser("bump", help="set the libraries to the next release's version")
     status_parser = commands.add_parser("status", help="print, as JSON, the version, whether it's tagged, and the bricks changed since its tag")
     check_parser = commands.add_parser("check", help="check that a version not tagged yet follows what changed since the release before it")
+    describe_parser = commands.add_parser("describe", help="write each Python library's description of its bricks, .dagboard/libraries/<library>.json")
+    for command in (bump_parser, status_parser, check_parser, describe_parser):
+        command.add_argument("--workspace", help="a checkout of the dagboard.ai workspace, after npm ci, whose API check compares the bricks' APIs and whose bridge_core describes them")
+        command.add_argument("--python", default=sys.executable, help="the Python that makes the venvs which describe the libraries (default: this one)")
     for command in (bump_parser, status_parser, check_parser):
-        command.add_argument("--workspace", help="a checkout of the dagboard.ai workspace, after npm ci, whose API check compares the bricks' APIs")
-        command.add_argument("--python", default=sys.executable, help="the Python that makes the venvs which describe the libraries for the API check (default: this one)")
         command.add_argument("--node", default="node", help="the node that runs the API check (default: node)")
     notes_parser = commands.add_parser("notes", help="print a release's notes, in Markdown, from its manifest")
     notes_parser.add_argument("manifest", nargs="?", default=str(HERE / "dist" / MANIFEST), help="the release's manifest.json (default: dist/'s)")
     args = parser.parse_args(argv)
-    api = ApiCheck(args.python, args.node, workspace=args.workspace) if args.command in ("bump", "status", "check") else None
+    api = ApiCheck(args.python, getattr(args, "node", "node"), workspace=args.workspace) if args.command in ("bump", "status", "check", "describe") else None
     try:
         if args.command == "build":
             manifest = build(args.out, args.since, args.python, args.unbumped)
@@ -1055,9 +1225,19 @@ def main(argv=None):
             print(json.dumps(check(api=api), indent=2))
         elif args.command == "notes":
             print(notes(json.loads(Path(args.manifest).read_text())), end="")
+        elif args.command == "describe":
+            for path in describe_libraries(describer=api.library_file):
+                print(f"Wrote {path.relative_to(ROOT)}")
         else:
-            following = bump(api=api)
-            print(f"The libraries carry {following} now: commit it" if following else "No bump: the libraries' version is a release to tag, or no brick changed since the newest")
+            # Without the workspace, bump writes no description, and status says so (described)
+            describer = api.library_file if api.workspace else None
+            following = bump(api=api, describer=describer)
+            if following:
+                described = "with their bricks' descriptions" if describer else "without their bricks' descriptions, which need --workspace"
+                print(f"The libraries carry {following} now, {described}: commit them")
+            else:
+                described = "Their bricks' descriptions are written: commit them if they changed" if describer else "Their bricks' descriptions need --workspace"
+                print(f"No bump: the libraries' version is a release to tag, or no brick changed since the newest. {described}")
     except NeedsWorkspace as err:
         print(f"release.py: {err}", file=sys.stderr)
         sys.exit(NEEDS_WORKSPACE)

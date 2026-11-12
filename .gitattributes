@@ -1,0 +1,3 @@
+# The bricks' descriptions that release/release.py writes, one line of JSON each: git shows them as
+# changed rather than line by line, and GitHub folds them as generated
+.dagboard/libraries/*.json -diff linguist-generated

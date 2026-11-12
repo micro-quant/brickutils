@@ -1,8 +1,10 @@
 """release.py's tests: the bricks that a release lists as added, changed and removed since the
 previous one, the check that the version moved, bump and the release it chooses, status, the notes,
 and an R library's bricks, version and source package, and the repo's source archive, in both of a repo's layouts, the library at
-its root or in py/ and r/, on git repositories made for each test, with stand-ins for pip and for the
-API check; and, marked slow, a release that pip builds the wheel of."""
+its root or in py/ and r/, and the descriptions of the Python libraries' bricks, on git repositories
+made for each test, with stand-ins for pip, for the API check and for bridge_core.library; and,
+marked slow, a release that pip builds the wheel of, and, given a checkout of the dagboard.ai
+workspace in DAGBOARD_WORKSPACE, bridge_core's description of this repo's libraries."""
 import ast
 import gzip
 import hashlib
@@ -11,6 +13,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -134,6 +137,36 @@ class FakeApi:
         return {brick: self.changes.get(brick, "same") for brick in bricks}
 
 
+def fake_library_file(folder):
+    """bridge_core.library's stand-in: the description of the library at `folder`, as python -m
+    bridge_core.library <folder> --browser writes it: its name, package, distribution and version,
+    and each brick a browser runs, a module of its package that defines handle, with its metadata
+    and its code, read as text, keys sorted."""
+    pyproject = tomllib.loads((folder / "pyproject.toml").read_text())
+    excluded = pyproject["tool"]["bricks"].get("browser-exclude", [])
+    bricks = []
+    for path in sorted((folder / "alpha").rglob("*.py")):
+        module = path.relative_to(folder / "alpha").with_suffix("").as_posix().replace("/", ".")
+        with open(path) as file:
+            code = file.read()
+        if "\ndef handle(" in f"\n{code}" and not path.name.startswith("_") and not any(module == p or module.startswith(p + ".") for p in excluded):
+            bricks.append({"path": module, "info": {"code": code, "metadata": {"name": module.rpartition(".")[2]}}})
+    library = {"name": pyproject["tool"]["bricks"]["name"], "package": "alpha", "distribution": pyproject["project"]["name"],
+               "version": pyproject["project"]["version"], "bricks": bricks}
+    return json.dumps(library, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+
+
+class FakeDescriber:
+    """ApiCheck.library_file's stand-in: fake_library_file, and the folders it described."""
+
+    def __init__(self):
+        self.described = []
+
+    def __call__(self, folder):
+        self.described.append(Path(folder))
+        return fake_library_file(Path(folder))
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(release, "build_wheel", fake_wheel)
@@ -154,8 +187,8 @@ def bricks(repo, tmp_path, **kwargs):
     return build(repo, tmp_path, **kwargs)["bricks"]
 
 
-def bump(repo, api=None):
-    return release.bump(repo.root, api=api or FakeApi())
+def bump(repo, api=None, describer=None):
+    return release.bump(repo.root, api=api or FakeApi(), describer=describer or FakeDescriber())
 
 
 def status(repo, api=None):
@@ -501,7 +534,8 @@ def test_with_no_tag_the_libraries_version_is_the_first_release(repo):
     repo.set_version("1.4.3")
     repo.commit()
     assert bump(repo) is None
-    assert status(repo) == {"version": "1.4.3", "tag": "v1.4.3", "tagged": False, "changed": [], "next": None}
+    # bump wrote the descriptions
+    assert status(repo) == {"version": "1.4.3", "tag": "v1.4.3", "tagged": False, "changed": [], "next": None, "described": True}
     # Older: raised to 1.0.0
     repo.set_version("0.1.0")
     repo.commit()
@@ -559,19 +593,19 @@ def test_bump_raises_a_version_smaller_than_it_needs(repo):
 
 def test_a_tagged_version_needs_a_bump_once_its_bricks_change(repo):
     released(repo)
-    assert status(repo) == {"version": "1.0.0", "tag": "v1.0.0", "tagged": True, "changed": [], "next": None}
+    assert status(repo) == {"version": "1.0.0", "tag": "v1.0.0", "tagged": True, "changed": [], "next": None, "described": False}
     repo.write("dagboards/Mean.dgb", '{"format": "dgb/1", "title": "Means"}\n')
     repo.commit()
     assert status(repo)["changed"] == []
     repo.write("py/alpha/utils/frames.py", "def tidy(x):\n    return sorted(x)\n")
     repo.write("py/alpha/parse.py", brick())
     repo.commit()
-    assert status(repo) == {"version": "1.0.0", "tag": "v1.0.0", "tagged": True, "changed": ["alpha/parse", "alpha/tidy"], "next": "1.1.0"}
+    assert status(repo) == {"version": "1.0.0", "tag": "v1.0.0", "tagged": True, "changed": ["alpha/parse", "alpha/tidy"], "next": "1.1.0", "described": False}
     assert status(repo, FakeApi({"alpha/tidy": "breaking"}))["next"] == "2.0.0"
     # Once bumped, the new version is the release to publish
     repo.set_version("1.1.0")
     repo.commit()
-    assert status(repo) == {"version": "1.1.0", "tag": "v1.1.0", "tagged": False, "changed": [], "next": None}
+    assert status(repo) == {"version": "1.1.0", "tag": "v1.1.0", "tagged": False, "changed": [], "next": None, "described": False}
 
 
 def test_status_refuses_to_publish_a_version_smaller_than_it_needs(repo):
@@ -747,6 +781,163 @@ def test_a_command_that_needs_the_workspace_exits_with_3(repo):
     result = subprocess.run([sys.executable, str(script), "status"], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["next"] == "1.1.0"
+
+
+# The bricks' descriptions
+
+
+def description(repo, name="alpha"):
+    path = release.library_file_path(repo.root, name)
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+@pytest.mark.parametrize("layout", ["repo", "at_root"])
+def test_bump_writes_each_python_library_s_description_at_the_version_it_sets(layout, request):
+    repo = request.getfixturevalue(layout)
+    released(repo, "1.2.3")
+    repo.write(f"{repo.py}alpha/parse.py", brick())
+    repo.commit()
+    assert status(repo)["described"] is False
+    describer = FakeDescriber()
+    assert bump(repo, describer=describer) == "1.3.0"
+    assert describer.described == [release.library_folders(repo.root)[0]] == [repo.root / repo.py]
+    # At the repo's root, whichever folder the library is in, as the app reads it
+    path = repo.root / ".dagboard" / "libraries" / "alpha.json"
+    text = path.read_text()
+    assert json.loads(text) == json.loads(fake_library_file(release.library_folders(repo.root)[0]))
+    # Without indents, keys in bridge_core's order, as the app's build writes its file of a library
+    assert text == json.dumps(json.loads(fake_library_file(release.library_folders(repo.root)[0])), separators=(",", ":")) + "\n"
+    assert (description(repo)["version"], [b["path"] for b in description(repo)["bricks"]]) == ("1.3.0", ["parse", "stats.mean", "stats.total", "tidy"])
+    repo.commit()
+    # The commit that the release tags holds them, current
+    assert status(repo) == {"version": "1.3.0", "tag": "v1.3.0", "tagged": False, "changed": [], "next": None, "described": True}
+    assert repo.git("ls-tree", "--name-only", "HEAD", ".dagboard/libraries/") == ".dagboard/libraries/alpha.json"
+
+
+def test_bump_describes_the_libraries_when_no_version_moves(repo):
+    # A version to tag whose descriptions are missing, as after a person set it
+    released(repo)
+    repo.set_version("1.1.0")
+    repo.write("py/alpha/parse.py", brick())
+    repo.commit()
+    assert status(repo)["described"] is False
+    assert bump(repo) is None
+    assert version(repo) == "1.1.0"
+    assert description(repo)["version"] == "1.1.0"
+    assert release.stale_descriptions(repo.root) == []
+
+
+def test_an_r_library_has_no_description(repo):
+    repo.add_r()
+    describer = FakeDescriber()
+    assert release.describe_libraries(repo.root, describer) == [release.library_file_path(repo.root, "alpha")]
+    assert describer.described == [repo.root / "py"]
+    assert sorted(path.name for path in (repo.root / ".dagboard" / "libraries").iterdir()) == ["alpha.json"]
+
+
+@pytest.mark.parametrize(
+    "change, current",
+    [
+        (lambda repo: repo.write(f"{repo.py}alpha/stats/mean.py", brick("return 0")), False),
+        (lambda repo: repo.write(f"{repo.py}alpha/parse.py", brick()), False),
+        (lambda repo: repo.remove(f"{repo.py}alpha/stats/total.py"), False),
+        (lambda repo: repo.set_version("1.0.1"), False),
+        (lambda repo: repo.write(f"{repo.py}alpha/data/prices.csv", "date,price\n2026-10-02,2\n"), True),
+        (lambda repo: repo.write(f"{repo.py}README.md", "# alpha, the library\n"), True),
+        (lambda repo: (repo.root / f"{repo.py}alpha/stats/mean.py").write_bytes(brick("return sum(x) / len(x)").replace("\n", "\r\n").encode()), True),
+    ],
+    ids=["code", "added", "removed", "version", "data", "readme", "line-ends"],
+)
+def test_a_description_is_current_while_the_bricks_and_the_version_are_the_same(repo, change, current):
+    release.describe_libraries(repo.root, FakeDescriber())
+    assert release.stale_descriptions(repo.root) == []
+    change(repo)
+    assert release.stale_descriptions(repo.root) == ([] if current else ["alpha"])
+
+
+def test_a_description_leaves_out_the_modules_a_browser_can_t_run(repo):
+    pyproject = repo.root / "py" / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text() + 'browser-exclude = ["stats"]\n')
+    release.describe_libraries(repo.root, FakeDescriber())
+    assert [b["path"] for b in description(repo)["bricks"]] == ["tidy"]
+    assert release.browser_bricks(repo.root / "py").keys() == {"tidy"}
+    assert release.stale_descriptions(repo.root) == []
+    pyproject.write_text(pyproject.read_text().replace('browser-exclude = ["stats"]\n', ""))
+    assert release.stale_descriptions(repo.root) == ["alpha"]
+
+
+def test_a_missing_or_unreadable_description_isn_t_current(repo):
+    assert release.stale_descriptions(repo.root) == ["alpha"]
+    for text in ("", "[]", '{"name": "alpha"}', '{"name": "alpha", "bricks": [{"path": "tidy"}]}'):
+        repo.write(".dagboard/libraries/alpha.json", text)
+        assert release.stale_descriptions(repo.root) == ["alpha"]
+
+
+def test_a_description_that_isn_t_current_is_refused_and_not_written(repo):
+    def other_bricks(folder):
+        library = json.loads(fake_library_file(folder))
+        return json.dumps({**library, "bricks": library["bricks"][:1]})
+
+    with pytest.raises(release.ReleaseError, match=r"description of .*py isn't current: it lists stats\.mean, where this script finds stats\.mean, stats\.total, tidy"):
+        release.describe_libraries(repo.root, other_bricks)
+    with pytest.raises(release.ReleaseError, match=r"isn't current: it isn't a file of alpha 1\.0\.0 whose bricks have their code as it is now"):
+        release.describe_libraries(repo.root, lambda folder: "bridge_core.library: no such module")
+    assert not (repo.root / ".dagboard").exists()
+
+
+def test_library_file_runs_bridge_core_library_as_the_app_s_build_does(repo, tmp_path, monkeypatch):
+    # python's stand-in: writes what it was run with as the file -o names
+    python = tmp_path / "python"
+    python.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                      "out = sys.argv[sys.argv.index('-o') + 1]\n"
+                      "json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'path': os.environ['PYTHONPATH'], 'tz': os.environ['TZ']}, open(out, 'w'))\n")
+    python.chmod(0o755)
+    monkeypatch.setattr(release.ApiCheck, "venv", lambda self, folder: str(python))
+    space = workspace(tmp_path)
+    ran = json.loads(release.ApiCheck(workspace=space).library_file(repo.root / "py"))
+    assert ran["argv"][:5] == ["-m", "bridge_core.library", str(repo.root / "py"), "--browser", "-o"]
+    assert ran["path"].split(os.pathsep)[:2] == [str(space / path) for path in release.BRIDGE_CORE_PATH]
+    assert ran["tz"] == "UTC"
+    # Not from the repo, whose folders would be importable from there
+    assert not Path(ran["cwd"]).is_relative_to(repo.root)
+    monkeypatch.setattr(release.ApiCheck, "venv", lambda self, folder: "/bin/false")
+    with pytest.raises(release.ReleaseError, match="bridge_core.library couldn't describe"):
+        release.ApiCheck(workspace=space).library_file(repo.root / "py")
+    with pytest.raises(release.NeedsWorkspace, match=r"Describing the bricks of alpha needs the dagboard\.ai workspace: give --workspace"):
+        release.ApiCheck().library_file(repo.root / "py")
+    with pytest.raises(release.ReleaseError, match="isn't a checkout of the dagboard.ai workspace"):
+        release.ApiCheck(workspace=tmp_path / "repo").library_file(repo.root / "py")
+
+
+def test_describe_needs_the_workspace_and_bump_describes_only_with_it(repo):
+    # A version that bump raises to the first release, 1.0.0
+    repo.set_version("0.1.0")
+    repo.commit()
+    script = repo.root / "release" / "release.py"
+    script.parent.mkdir()
+    script.write_text(Path(release.__file__).read_text())
+    result = subprocess.run([sys.executable, str(script), "describe"], capture_output=True, text=True)
+    assert (result.returncode, result.stdout) == (release.NEEDS_WORKSPACE, "")
+    assert "Describing the bricks of alpha needs the dagboard.ai workspace" in result.stderr
+    result = subprocess.run([sys.executable, str(script), "bump"], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "The libraries carry 1.0.0 now, without their bricks' descriptions, which need --workspace: commit them\n"
+    # So the release waits for them
+    assert not (repo.root / ".dagboard").exists()
+    assert status(repo)["described"] is False
+
+
+@pytest.mark.slow
+def test_bridge_core_s_description_of_this_repo_s_libraries_is_current():
+    space = os.environ.get("DAGBOARD_WORKSPACE")
+    folders = release.python_folders(release.library_folders())
+    if not space or not folders:
+        pytest.skip("needs a checkout of the dagboard.ai workspace in DAGBOARD_WORKSPACE, and a Python library beside this folder")
+    api = release.ApiCheck(workspace=space)
+    for folder in folders:
+        file = release.parse_library_file(api.library_file(folder))
+        assert sorted(brick["path"] for brick in file["bricks"]) == sorted(release.browser_bricks(folder))
+        assert release.is_current(file, folder)
 
 
 # An R library
