@@ -96,6 +96,8 @@ Its `[tool.bricks]` table is for the single-user app, which runs bricks in the b
 - `name` is what the app calls the library, `brickutils`, so its bricks are `_root.lib/brickutils/<module.path>` there;
 - `browser-exclude` lists the modules, by path in `brickutils`, that a browser can't run, each with what's under it, and the app leaves them out. There are none: `img.read_img_url_to_bytes` runs there when the image's host allows cross-origin reads.
 
+Each release's commit holds that metadata at `.dagboard/libraries/brickutils.json`, which the app reads at the release's tag, and `release/release.py` writes it ([`release/`](release/README.md)).
+
 ## Update dependencies
 
 `requirements.in` lists the packages the bricks import, and `requirements.txt` pins them. `pyproject.toml`'s dependencies name the same packages, with lower bounds that both `requirements.txt` and Pyodide's builds meet, and `pyproject_test.py` checks that the two lists match. To update the dependencies, regenerate `requirements.txt` from `requirements.in` with pip-tools' `pip-compile`, from this folder:
