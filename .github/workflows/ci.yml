@@ -1,9 +1,11 @@
 # The repo's CI, on each pull request into aimain and each push to it: the checks that AGENTS.md
 # names, from the repo root. It installs the library's pinned requirements in a venv, runs the
-# tests that aren't marked slow, the release script's in release/ among them, and builds the wheel,
-# which pip and micropip install. It uses no secrets, and reaches only GitHub and PyPI.
-# The metadata of the bricks that the dagboard.ai app keeps, which its Python bridge computes from
-# pyproject.toml's [tool.bricks] table, is checked in the dagboard.ai workspace, which has the bridge.
+# tests that aren't marked slow, the release script's in release/ among them, and builds a release
+# with release/release.py, as the release workflow does: the wheel, from the pyproject.toml the
+# script writes, since the repo keeps none, and source.zip. It uses no secrets, and reaches only
+# GitHub and PyPI. The metadata of the bricks that the dagboard.ai app keeps, which its Python
+# bridge computes from settings.json and pyenv.json, is checked in the dagboard.ai workspace,
+# which has the bridge.
 name: ci
 
 on:
@@ -39,7 +41,9 @@ jobs:
       - run: pip install -r requirements.txt pytest
       # Tests marked slow take more than 5 s each, and stay out of the fast suite
       - run: python -m pytest -m "not slow"
-      - run: pip wheel --no-deps -w "$RUNNER_TEMP/wheel" .
+      # --since HEAD: the checkout is shallow, without the release tags that a release lists its
+      # bricks' changes since
+      - run: python release/release.py build --since HEAD --out "$RUNNER_TEMP/release"
       # The guard hook's tests, where the repo has the hook. pytest skips folders that start with a
       # dot, so the tests above leave them out.
       - name: guard hook's tests

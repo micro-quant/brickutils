@@ -6,6 +6,11 @@ Humans: start with [README.md](README.md).
 ## The repo
 
 - `brickutils` is the library of standard bricks that every microQuant environment has: Python package `brickutils`, distribution `microquant-brickutils`.
+- The repo is a dagboard.ai workspace in format 4:
+  - `settings.json` names the library, `library.python`, and gives its version;
+  - `pyenv.json` declares what the bricks need of the app's managed Python environment: its release, Python's version, the packages they import with their floors, and `browserExclude`;
+  - the package is `logicbricks/python/brickutils/`, and `conftest.py` puts `logicbricks/python` on Python's path, as the workers do;
+  - `release/release.py` cuts the releases.
 - A brick is a plain Python function that a dagboard runs as one of its nodes, in a worker on CPython or in the browser on Pyodide.
 - The dagboard.ai app loads this library as one of its default sources.
 - This repo is the library's source of truth: bricks change here, and its releases publish them.
@@ -34,11 +39,13 @@ Humans: start with [README.md](README.md).
 - **Names stay.**
   Dagboards store a brick by its package and module path, its input names and its output type.
   Don't rename the package, a module or an input: to rename a brick, add the new one and keep the old.
+  The package's folder is named after `settings.json`'s `library.python`, so a module's path from `logicbricks/python` is its import name and its brick's id: don't rename or move the folder, and keep no other package in `logicbricks/python`.
 - **Each brick** has a docstring, `input_fixtures` and a test, and stays light on dependencies.
 - **Packaging.**
-  `pyproject.toml` makes a pure-Python distribution, built by hatchling, for pip in CPython and micropip in Pyodide.
-  Its dependencies are `requirements.in`'s packages, and `pyproject_test.py` checks that the two lists match.
-  Its `[tool.bricks]` table's `browser-exclude` lists the modules a browser can't run.
+  The repo has no `pyproject.toml`: `release/release.py build` writes one to build the release's pure-Python wheel with hatchling, from `settings.json`'s version, `pyenv.json`'s `python` and `requirements.in`'s packages, and publishes `requirements.txt` beside it.
+  `requirements.in` gives each package's floor, `pyenv.json`'s `packages` name the same packages with the same floors, and `pyenv_test.py` checks that they match.
+  `pyenv.json`'s `browserExclude` lists the modules a browser can't run.
+  The version moves only in `settings.json`, by `release.py bump` or by hand.
 - **Comments, the README and tests' names** read on their own, for someone who has never seen the issues: they say what the code does and why, and cite no issue, pull request, date, decision or person.
 
 ## Verifying changes
@@ -48,7 +55,7 @@ From the repo root:
 ```bash
 python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt pytest
 python -m pytest -m "not slow"
-pip wheel --no-deps -w "$(mktemp -d)" .
+python release/release.py build --since HEAD --out "$(mktemp -d)"
 ```
 
 Report what you ran, and what you couldn't run.
