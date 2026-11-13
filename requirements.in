@@ -1,3 +1,7 @@
-numpy
-pandas
-requests
+# The packages the bricks import, each with the oldest version they need, which requirements.txt's
+# pin and Pyodide 314.0.7's build both meet: numpy 2.4.6, pandas 3.0.2 and requests 2.33.1.
+# pyenv.json declares the same packages, with the same floors, for the dagboard.ai app, and the
+# wheel that release/release.py builds depends on them.
+numpy>=2.1.2
+pandas>=2.2.3
+requests>=2.32.3
