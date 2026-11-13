@@ -8,9 +8,24 @@
 
 The finance examples (market data feeds, indicators, performance and statistics) are in the `examples` library. This repo is the library's home: bricks change here, and its releases publish them.
 
+## The repo
+
+The repo is a dagboard.ai workspace, in the app's workspace format 4, whose library is the bricks:
+
+| Path | What's there |
+|---|---|
+| `settings.json` | The workspace's settings: its format, `4`, its name, its description, the library's version and its name, `library.python`, `brickutils`. |
+| `pyenv.json` | What the bricks need of the dagboard.ai app's managed Python environment: its oldest release they run on (`release`), Python's version (`python`), the packages they import with the oldest version of each (`packages`), and the modules a browser can't run (`browserExclude`). |
+| `logicbricks/python/brickutils/` | The library's Python package, whose modules are the bricks. |
+| `requirements.in`, `requirements.txt` | The packages the bricks import, with their floors, and their pins, which the workers install. |
+| `release/` | The script that cuts the releases ([`release/`](release/README.md)). |
+| `.dagboard/libraries/brickutils.json` | The bricks' description, which each release's commit holds. |
+
 ## What's in it
 
-The Python package is `brickutils/`, and a brick's name is its module path inside it. Dagboards refer to a brick by its environment and that path, for example `test.shared/brickutils/series.merge` in the local dev stack.
+The Python package is `logicbricks/python/brickutils/`, and a brick's name is its module path inside it.
+Dagboards refer to a brick by its environment and that path, for example `test.shared/brickutils/series.merge` in the local dev stack.
+Whatever runs the bricks puts `logicbricks/python` on Python's path, so the package imports as `brickutils` there, and bricks import each other by that name, such as `from brickutils.df.value_to_str import value_to_str`.
 
 | Folder | What's there |
 |---|---|
@@ -72,12 +87,14 @@ A timeseries input reaches a brick in the shape faasd-worker delivers:
 
 ## Run the tests
 
-The tests are unittest files next to the code, named `<module>_test.py`. From this folder:
+The tests are unittest files next to the code, named `<module>_test.py`, and pytest runs them.
+`conftest.py` puts `logicbricks/python` on Python's path, as the workers do, so the bricks import as `brickutils`.
+From the repo's root:
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt pytest
-python -m pytest
+python -m pytest -m "not slow"
 ```
 
 Tests should use inputs in the worker's shape: several ids and fields, one ragged id, a UTC `DatetimeIndex` timestamp level and NaN padding. `series/_sample.py` builds them.
@@ -88,19 +105,30 @@ The microQuant monorepo's multi-user dev tools check every brick the way the wor
 Its dev stack starts a worker for this folder on port 5052, and its tools call a brick there.
 The dev tools' README says how to run both.
 
-## The package
+## The library in the app
 
-`pyproject.toml` makes this folder the Python distribution `microquant-brickutils`, whose import package is `brickutils`, for pip in CPython and micropip in Pyodide. `pip wheel --no-deps .` builds its wheel. The worker images still install `requirements.txt`.
+The dagboard.ai app reads the library from the workspace's files:
+- `settings.json`'s `library.python` is what the app calls the library, `brickutils`, so its bricks are `brickutils/<module.path>` there;
+- `pyenv.json`'s `browserExclude` lists the modules, by path in `brickutils`, that a browser can't run, each with what's under it, and the app leaves them out.
+  There are none: `img.read_img_url_to_bytes` runs there when the image's host allows cross-origin reads;
+- `pyenv.json`'s `packages` are the managed environment's packages that the bricks import, which the app loads for them.
+  A brick can't import any other.
 
-Its `[tool.bricks]` table is for the single-user app, which runs bricks in the browser and lists them from metadata computed when the app is built:
-- `name` is what the app calls the library, `brickutils`, so its bricks are `_root.lib/brickutils/<module.path>` there;
-- `browser-exclude` lists the modules, by path in `brickutils`, that a browser can't run, each with what's under it, and the app leaves them out. There are none: `img.read_img_url_to_bytes` runs there when the image's host allows cross-origin reads.
+The app lists the bricks from metadata computed ahead, since a browser can't import them all to describe them.
+Each release's commit holds it at `.dagboard/libraries/brickutils.json`, and `release/release.py` writes it ([`release/`](release/README.md)).
 
-Each release's commit holds that metadata at `.dagboard/libraries/brickutils.json`, which the app reads at the release's tag, and `release/release.py` writes it ([`release/`](release/README.md)).
+## The wheel
+
+Each release carries the Python distribution `microquant-brickutils`, whose import package is `brickutils`, as a wheel, with the `requirements.txt` that the workers install it with.
+The repo has no `pyproject.toml`: `release/release.py build` writes one, for hatchling, from `settings.json`'s version and description, `pyenv.json`'s `python` and `requirements.in`'s packages, and builds the wheel from a copy of the package, so the checkout keeps none.
+The wheel holds the package without its tests.
+`pip install` from a checkout doesn't work: install the release's wheel.
 
 ## Update dependencies
 
-`requirements.in` lists the packages the bricks import, and `requirements.txt` pins them. `pyproject.toml`'s dependencies name the same packages, with lower bounds that both `requirements.txt` and Pyodide's builds meet, and `pyproject_test.py` checks that the two lists match. To update the dependencies, regenerate `requirements.txt` from `requirements.in` with pip-tools' `pip-compile`, from this folder:
+`requirements.in` lists the packages the bricks import, each with the oldest version they need, which both `requirements.txt`'s pin and Pyodide's build meet, and `requirements.txt` pins them.
+`pyenv.json`'s `packages` name the same packages with the same floors, for the app, and `pyenv_test.py` checks that they match, that the pins meet the floors, and that the modules a browser runs import only what `pyenv.json` declares.
+To update the dependencies, regenerate `requirements.txt` from `requirements.in` with pip-tools' `pip-compile`, from the repo's root:
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate && pip install pip-tools

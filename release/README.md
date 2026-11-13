@@ -2,11 +2,24 @@
 
 `release.py` cuts this repo's releases, and `.github/workflows/release.yml` runs it.
 A release is what the dagboard.ai app and pip read of the repo's libraries: the Python library's wheel, the R library's source package and the samples, as the repo has each, with a manifest of what changed.
-`micro-quant/brickutils`, whose library is at its root, and `micro-quant/samples`, whose libraries are in `py/` and `r/`, with the samples in `dagboards/` and `answers/`, release with the same script, and their copies of this folder are the same.
+`micro-quant/brickutils` and `micro-quant/samples`, with the samples in `dagboards/` and `answers/`, release with the same script, and their copies of this folder are the same.
+
+## The layouts
+
+A repo is a workspace in one of the dagboard.ai app's two formats, and the script reads both:
+- **Format 4**, which a repo is in when it has `settings.json`, `pyenv.json`, `renv.json` or `logicbricks/` at its root.
+  `settings.json` names the libraries, `library.python` and `library.r`, and gives their version.
+  The Python library's import package is `logicbricks/python/<library>/`, and the R library's package is `logicbricks/r/<library>/`.
+  `pyenv.json` and `renv.json` declare what each needs of the app's managed environment: its release, Python's or R's version, and the packages the bricks import, with their floors.
+  There's no `pyproject.toml`: `build` writes one to build the wheel, and the repo keeps none.
+- **Format 3**: the Python library, with its `pyproject.toml`, and the R library, with its `DESCRIPTION`, at the repo's root or in its `py/` and `r/` folders.
+
+A library's bricks have the same ids in both, since its package's folder has the library's name in both.
+So a release made in one format lists the bricks changed since a release made in the other by where each library was then, found by its name, and a repo that only moves to format 4 changes no brick.
 
 ## The version
 
-The libraries carry one version, in the Python library's `pyproject.toml` and the R library's `DESCRIPTION`: semver, `X.Y.Z`, such as `1.4.3`.
+The libraries carry one version, semver, `X.Y.Z`, such as `1.4.3`: in format 4, in `settings.json` and the R library's `DESCRIPTION`, and in format 3, in the Python library's `pyproject.toml` and the R library's `DESCRIPTION`.
 A release is the commit tagged `vX.Y.Z`.
 Each repo has its own version and its own tags, so the app pins each repo's release by its tag.
 
@@ -37,6 +50,7 @@ An R library has none: the app reads its bricks' roxygen tags.
 It's the file the app's build writes of a library: what `python -m bridge_core.library <folder> --browser` writes, the workspace's description of the library, written without its indents.
 `release.py describe` writes the descriptions with the workspace's `bridge_core`, in the venv the API check uses, so it needs `--workspace` too.
 `bump` writes them after the version, so that a bump's pull request carries them, given `--workspace`: without it, it writes none, and says so.
+In format 4, a bump given `--workspace` also writes the workspace's managed environment's release, its `ENVIRONMENT_RELEASE`, as the release that `pyenv.json` and `renv.json` need, where they named an older one.
 A description is current when it names the library and its version, and holds each brick a browser runs, with its code as it is now: the test the app makes of its own description of a library at a commit.
 `status` says whether they are, as `described`, with no workspace, and the release workflow tags a version only once they are.
 `describe` and `bump` refuse a description that isn't current, so the workflow never proposes one that it then wouldn't tag.
@@ -81,16 +95,18 @@ python release/release.py build [--out <dir>] [--since <ref>] [--python <exe>] [
 ```
 
 `build` writes into `<dir>`, `dist/` here by default, which it empties first:
-- the Python library's wheel, `pip wheel --no-deps` of its folder, as the app's build makes it;
+- the Python library's wheel, `microquant-<library>` in format 4, built by `pip wheel --no-deps` with hatchling:
+  in format 3 from the library's folder, and in format 4 from a copy of its package, its `README.md`, `LICENSE` and `NOTICE`, with a `pyproject.toml` the script writes from `settings.json`'s version and description, `pyenv.json`'s `python` and `requirements.in`'s packages;
+- `requirements.txt`, the pins that the workers install the wheel with, which the wheel doesn't carry;
 - the R library's source package, `<Package>_<Version>.tar.gz`, laid out as `R CMD build` lays it out: a folder named for the package, with the files `R CMD build` keeps, so none hidden or matched by its `.Rbuildignore`;
   Python's `tarfile` writes it with the same time, no owner, fixed modes and its files in order, and gzip with no name or time, so the same files always give the same bytes, and no R is needed;
   it leaves out the `Packaged` line `R CMD build` adds to the `DESCRIPTION`, which names when and by whom;
 - the samples, as they are: `dagboards/`, each a `.dgb` file, with their `index.json`, and `answers/`, the web answers recorded for them;
-- `source.zip`, the repo as a source, which the dagboard.ai app pins by its SHA-256 and reads the libraries and the samples from: the files of the libraries' folders and the samples' folders, in the repo's layout, those git tracks or would add, but none hidden, none in `__pycache__` and none of this folder.
+- `source.zip`, the repo as a source, which the dagboard.ai app pins by its SHA-256 and reads the libraries and the samples from: in format 4 the whole workspace, and in format 3 the files of the libraries' folders and the samples' folders, in the repo's layout, those git tracks or would add, but none hidden, such as `.claude/` and `.github/`, none in `__pycache__`, none of this folder, and none of the agents' instructions, `AGENTS.md` and `CLAUDE.md`.
   Its entries are in order, each with the same time, so the same files always give the same bytes;
-- `manifest.json`: the format, `library-release/1`, the version, the commit, whether the libraries or the samples had changes not committed (`dirty`), the previous release, each library's wheel, or the R library's source package (`package`), with its SHA-256, each sample's file with its SHA-256 (`samples`), the source archive with its SHA-256 (`source`), and the bricks `added`, `changed` and `removed` since the previous release.
+- `manifest.json`: the format, `library-release/1`, the version, the commit, whether the libraries or the samples had changes not committed (`dirty`), the previous release, each library's wheel, with its `requirements.txt` (`requirements`), or the R library's source package (`package`), with its SHA-256, each sample's file with its SHA-256 (`samples`), the source archive with its SHA-256 (`source`), and the bricks `added`, `changed` and `removed` since the previous release.
 
-The GitHub release holds the wheel, the source package, `manifest.json`, the samples in `samples.zip`, and `source.zip`, as the repo has each.
+The GitHub release holds the wheel and its `requirements.txt`, the source package, `manifest.json`, the samples in `samples.zip`, and `source.zip`, as the repo has each.
 The previous release is the newest tag in HEAD's history whose version is older than the libraries', or `<ref>` with `--since`.
 With no tag, every brick is added.
 A shallow clone may lack the tags, so `build` refuses one unless `--since` names the previous release.
@@ -99,7 +115,7 @@ A shallow clone may lack the tags, so `build` refuses one unless `--since` names
 
 - **The version moves with the bricks.** When the bricks changed since the release tagged with the libraries' own version, `build` refuses and says how to bump it.
   `--unbumped` builds them under that version anyway, for a build that isn't a release.
-- **Nothing here goes into the libraries.** The wheel holds only the library's package, and the source package only the R library's folder.
+- **Nothing here goes into the libraries.** The wheel holds only the library's package, without its tests, and the source package only the R library's folder.
 - **The script needs only Python 3.11 or later, git, and pip,** which fetches hatchling to build the wheel.
   The API check, which only `status`, `check` and `bump` run, also needs the workspace, `node` and the Python library's requirements (above), and the descriptions, which `bump` and `describe` write, need the workspace and the requirements.
 

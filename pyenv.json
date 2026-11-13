@@ -1,0 +1,7 @@
+{
+  "format": 4,
+  "release": "py-2026.10",
+  "python": ">=3.11",
+  "packages": { "numpy": ">=2.1.2", "pandas": ">=2.2.3", "requests": ">=2.32.3" },
+  "browserExclude": []
+}

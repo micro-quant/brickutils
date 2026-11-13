@@ -117,11 +117,13 @@ class Repo:
 
 
 def fake_wheel(python, folder, into):
-    """pip's stand-in: a wheel named as pip names it, holding the pyproject.toml."""
-    project = release.read_project((folder / "pyproject.toml").read_text(), folder)
-    path = into / f"{project['distribution'].replace('-', '_')}-{project['version']}-py3-none-any.whl"
+    """pip's stand-in: a wheel named as pip names it, holding the pyproject.toml it's built with,
+    which release.py writes for a library in format 4."""
+    project = release.project_of(folder)
+    pyproject = release.wheel_project(folder) if release.workspace_of(folder) else (folder / "pyproject.toml").read_text()
+    path = into / f"{release.wheel_distribution(folder).replace('-', '_')}-{project['version']}-py3-none-any.whl"
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr("pyproject.toml", (folder / "pyproject.toml").read_text())
+        z.writestr("pyproject.toml", pyproject)
     return path
 
 
@@ -141,9 +143,17 @@ def fake_library_file(folder):
     """bridge_core.library's stand-in: the description of the library at `folder`, as python -m
     bridge_core.library <folder> --browser writes it: its name, package, distribution and version,
     and each brick a browser runs, a module of its package that defines handle, with its metadata
-    and its code, read as text, keys sorted."""
-    pyproject = tomllib.loads((folder / "pyproject.toml").read_text())
-    excluded = pyproject["tool"]["bricks"].get("browser-exclude", [])
+    and its code, read as text, keys sorted. In format 4, `folder` is logicbricks/python, and the
+    distribution is the library's name, as bridge_core gives it."""
+    workspace = release.workspace_of(folder)
+    if workspace:
+        settings = json.loads((workspace / "settings.json").read_text())
+        excluded = json.loads((workspace / "pyenv.json").read_text()).get("browserExclude", [])
+        name = settings["library"]["python"]
+        pyproject = {"tool": {"bricks": {"name": name}}, "project": {"name": name, "version": settings["version"]}}
+    else:
+        pyproject = tomllib.loads((folder / "pyproject.toml").read_text())
+        excluded = pyproject["tool"]["bricks"].get("browser-exclude", [])
     bricks = []
     for path in sorted((folder / "alpha").rglob("*.py")):
         module = path.relative_to(folder / "alpha").with_suffix("").as_posix().replace("/", ".")
@@ -639,7 +649,7 @@ def signatures(tmp_path, monkeypatch):
     the API, and one added grows it."""
 
     def describe(self, python, folder):
-        modules = release.modules_of(release.files_on_disk(folder))
+        modules = described_modules(folder)
         described = {}
         for name in release.brick_ids("alpha", modules).values():
             handle = next(node for node in ast.parse(modules[name][1]).body if isinstance(node, ast.FunctionDef) and node.name == "handle")
@@ -657,6 +667,13 @@ def signatures(tmp_path, monkeypatch):
                     "print(json.dumps({brick: change(apis) for brick, apis in json.load(sys.stdin).items()}))\n")
     node.chmod(0o755)
     return release.ApiCheck(node=str(node), workspace=workspace(tmp_path))
+
+
+def described_modules(folder):
+    """The modules that bridge_core.library describes from `folder`: a format-4 workspace's in its
+    logicbricks/python, and a format-3 library's in its folder."""
+    folder = Path(folder)
+    return release.modules_of(release.files_on_disk(folder / "logicbricks" / "python" if (folder / "settings.json").is_file() else folder))
 
 
 def workspace(tmp_path):
@@ -724,7 +741,7 @@ def test_the_api_check_compares_each_brick_at_the_release_and_now(at_root, tmp_p
     # bridge_core.library's stand-in: each brick's code as its metadata
     def describe(self, python, folder):
         described.append((python, Path(folder)))
-        modules = release.modules_of(release.files_on_disk(folder))
+        modules = described_modules(folder)
         return {name.partition(".")[2]: {"doc": modules[name][1].decode()} for name in release.brick_ids("alpha", modules).values()}
 
     monkeypatch.setattr(release.ApiCheck, "venv", lambda self, folder: f"python-{release.project_of(folder)['name']}")
@@ -1141,6 +1158,226 @@ def test_the_first_release_s_notes(at_root, tmp_path):
     assert "### Changed" not in text and "sample" not in text and "R source" not in text
 
 
+# Workspace format 4
+
+
+def to_format4(repo, version=None):
+    """Moves the repo to workspace format 4, as git mv would, and commits it: the Python library to
+    logicbricks/python/alpha, the R library, if any, to logicbricks/r/gamma, and pyproject.toml's
+    tables to settings.json and pyenv.json, with requirements beside them, the licence, and the
+    agents' and CI's files, which no release carries."""
+    version = version or globals()["version"](repo)
+    r = (repo.root / "r" / "DESCRIPTION").is_file()
+    repo.git("mv", f"{repo.py}alpha", "logicbricks-alpha")
+    (repo.root / "logicbricks" / "python").mkdir(parents=True)
+    repo.git("mv", "logicbricks-alpha", "logicbricks/python/alpha")
+    repo.git("rm", "-q", f"{repo.py}pyproject.toml")
+    if repo.py:
+        repo.git("rm", "-q", f"{repo.py}README.md")
+    if r:
+        (repo.root / "logicbricks" / "r").mkdir()
+        repo.git("mv", "r", "logicbricks/r/gamma")
+        repo.write("renv.json", '{ "format": 4, "release": "py-2026.10", "r": ">=4.4", "packages": { "stats": "*" } }\n')
+    library = '{ "python": "alpha", "r": "gamma" }' if r else '{ "python": "alpha" }'
+    repo.write("settings.json", f'{{\n  "format": 4,\n  "name": "Alpha",\n  "description": "Test bricks.",\n  "version": "{version}",\n  "library": {library}\n}}\n')
+    repo.write("pyenv.json", '{\n  "format": 4,\n  "release": "py-2026.10",\n  "python": ">=3.11",\n  "packages": { "numpy": ">=2.1" },\n  "browserExclude": []\n}\n')
+    repo.write("requirements.in", "# The bricks' packages\\nnumpy>=2.1\n".replace("\\n", "\n"))
+    repo.write("requirements.txt", "numpy==2.4.6\n")
+    repo.write("README.md", "# Alpha\n")
+    repo.write("LICENSE", "Apache License\nVersion 2.0, January 2004\n")
+    repo.write("NOTICE", "Alpha\n")
+    for path in ("AGENTS.md", "CLAUDE.md", ".claude/settings.json", ".github/workflows/ci.yml"):
+        repo.write(path, "{}\n")
+    repo.py = "logicbricks/python/"
+    repo.set_version(version)
+    return repo.commit("Move to workspace format 4")
+
+
+@pytest.fixture
+def format4(repo):
+    """A repo with a Python and an R library and the samples, released as 1.0.0 in format 3, in py/
+    and r/, and moved to format 4."""
+    repo.add_r()
+    released(repo)
+    to_format4(repo)
+    return repo
+
+
+def test_a_format_4_repo_s_libraries_are_in_logicbricks(format4):
+    folders = release.library_folders(format4.root)
+    assert folders == [format4.root / "logicbricks" / "python", format4.root / "logicbricks" / "r" / "gamma"]
+    assert [release.project_of(folder) for folder in folders] == [
+        {"name": "alpha", "distribution": "alpha", "version": "1.0.0"}, {"name": "gamma", "distribution": "gamma", "version": "1.0.0"},
+    ]
+    # Its wheel's distribution, which format 4 doesn't name
+    assert release.wheel_distribution(folders[0]) == "microquant-alpha"
+    assert release.describe_folder(folders[0]) == format4.root
+
+
+def test_a_format_4_repo_reads_only_the_library_settings_json_names(format4):
+    format4.write("logicbricks/python/other/__init__.py", "")
+    format4.write("logicbricks/python/other/extra.py", brick())
+    format4.commit()
+    assert release.library_folders(format4.root)[0] == format4.root / "logicbricks" / "python"
+    assert sorted(release.library_now(format4.root / "logicbricks" / "python")["modules"]) == [
+        "alpha", "alpha.stats", "alpha.stats.mean", "alpha.stats.total", "alpha.tidy", "alpha.utils", "alpha.utils.frames",
+    ]
+    assert since(format4, "1.0.0") == {"added": [], "changed": [], "removed": []}
+
+
+@pytest.mark.parametrize("layout", ["repo", "at_root"])
+def test_moving_to_format_4_changes_no_brick(layout, request):
+    repo = request.getfixturevalue(layout)
+    if layout == "repo":
+        repo.add_r()
+    released(repo)
+    to_format4(repo, "1.1.0")
+    # Each library is found where it was at the release, by its name, so its bricks keep their ids
+    assert since(repo, "1.0.0") == {"added": [], "changed": [], "removed": []}
+    api = FakeApi()
+    assert check(repo, api) == {"version": "1.1.0", "tag": "v1.1.0", "tagged": False, "previous": "v1.0.0", "needs": None}
+    assert api.asked == []
+    assert status(repo)["described"] is False
+
+
+def test_the_bricks_changed_after_the_move_to_format_4(format4):
+    format4.write("logicbricks/python/alpha/utils/frames.py", "def tidy(x):\n    return sorted(x)\n")
+    format4.write("logicbricks/python/alpha/parse.py", brick())
+    format4.remove("logicbricks/python/alpha/stats/total.py")
+    format4.write("logicbricks/r/gamma/inst/bricks/mean.R", r_brick("median(x)"))
+    format4.commit()
+    assert since(format4, "1.0.0") == {"added": ["alpha/parse"], "changed": ["alpha/tidy", "gamma/mean"], "removed": ["alpha/stats.total"]}
+
+
+def test_a_format_4_repo_s_version_is_in_settings_json_and_the_r_library_s_description(format4):
+    settings = (format4.root / "settings.json").read_text()
+    format4.set_version("1.2.0")
+    assert (format4.root / "settings.json").read_text() == settings.replace('"1.0.0"', '"1.2.0"')
+    assert "Version: 1.2.0\n" in (format4.root / "logicbricks/r/gamma/DESCRIPTION").read_text()
+    assert version(format4) == "1.2.0"
+    # The two must agree
+    format4.write("logicbricks/r/gamma/DESCRIPTION", DESCRIPTION.format(version="1.3.0"))
+    with pytest.raises(release.ReleaseError, match=r"The libraries carry different versions \(alpha 1\.2\.0, gamma 1\.3\.0\)"):
+        release.libraries_version(release.library_folders(format4.root))
+
+
+def test_set_json_value_changes_only_its_value(tmp_path):
+    path = tmp_path / "settings.json"
+    text = '{\n  "format": 4,\n  "library": { "python": "alpha" },\n  "version": "1.0.0",\n  "appearance": { "version": "x" }\n}\n'
+    path.write_text(text)
+    release.set_json_value(path, "version", "1.2.0")
+    assert path.read_text() == text.replace('"1.0.0"', '"1.2.0"')
+    release.set_json_value(path, "release", "py-2026.10")
+    assert json.loads(path.read_text()) == {**json.loads(text), "version": "1.2.0", "release": "py-2026.10"}
+
+
+def test_a_format_4_bump_writes_settings_json_and_the_environment_release(format4):
+    format4.write("logicbricks/python/alpha/parse.py", brick())
+    format4.commit()
+    describer = FakeDescriber()
+    assert release.bump(format4.root, api=FakeApi(), describer=describer, environment="py-2026.11") == "1.1.0"
+    assert json.loads((format4.root / "settings.json").read_text())["version"] == "1.1.0"
+    assert [json.loads((format4.root / name).read_text())["release"] for name in ("pyenv.json", "renv.json")] == ["py-2026.11", "py-2026.11"]
+    # Described from the library's folder, which bridge_core reads its workspace from
+    assert describer.described == [format4.root / "logicbricks" / "python"]
+    assert (description(format4)["name"], description(format4)["distribution"], description(format4)["version"]) == ("alpha", "alpha", "1.1.0")
+    format4.commit()
+    assert status(format4) == {"version": "1.1.0", "tag": "v1.1.0", "tagged": False, "changed": [], "next": None, "described": True}
+    # An environment release is never lowered
+    assert release.set_environment_release(format4.root, "py-2026.09") == []
+    assert json.loads((format4.root / "pyenv.json").read_text())["release"] == "py-2026.11"
+
+
+def test_the_environment_release_is_the_workspace_s(tmp_path):
+    space = workspace(tmp_path)
+    with pytest.raises(release.ReleaseError, match="isn't a checkout of the dagboard.ai workspace: it has no singleuser/workers/pyodide-host/build/plan.ts"):
+        release.ApiCheck(workspace=space).environment_release()
+    (space / release.ENVIRONMENT_PLAN).write_text("export const ENVIRONMENT_RELEASE = 'py-2026.11';\n")
+    assert release.ApiCheck(workspace=space).environment_release() == "py-2026.11"
+    with pytest.raises(release.NeedsWorkspace):
+        release.ApiCheck().environment_release()
+
+
+def test_a_format_4_description_leaves_out_pyenv_json_s_browser_exclude(format4):
+    format4.write("pyenv.json", '{ "format": 4, "browserExclude": ["stats"] }\n')
+    assert sorted(release.browser_bricks(format4.root / "logicbricks" / "python")) == ["tidy"]
+
+
+def test_the_wheel_of_a_format_4_library_is_built_from_a_pyproject_toml_it_writes(format4):
+    folder = release.library_folders(format4.root)[0]
+    project = tomllib.loads(release.wheel_project(folder))
+    assert project["build-system"]["build-backend"] == "hatchling.build"
+    assert project["project"] == {
+        "name": "microquant-alpha", "version": "1.0.0", "description": "Test bricks.", "readme": "README.md", "license": "Apache-2.0",
+        "license-files": ["LICENSE", "NOTICE"], "requires-python": ">=3.11", "dependencies": ["numpy>=2.1"],
+    }
+    assert project["tool"]["hatch"]["build"]["targets"]["wheel"] == {
+        "packages": ["logicbricks/python/alpha"], "exclude": ["*_test.py", "logicbricks/python/alpha/tests"],
+    }
+    format4.write(".gitignore", "*.log\n")
+    format4.write("logicbricks/python/alpha/run.log", "ignored\n")
+    format4.write("logicbricks/python/alpha/__pycache__/tidy.cpython-312.pyc", "cached\n")
+    assert release.wheel_files(folder) == [
+        "LICENSE", "NOTICE", "README.md", "logicbricks/python/alpha/__init__.py", "logicbricks/python/alpha/data/prices.csv",
+        "logicbricks/python/alpha/stats/__init__.py", "logicbricks/python/alpha/stats/mean.py", "logicbricks/python/alpha/stats/total.py",
+        "logicbricks/python/alpha/tidy.py", "logicbricks/python/alpha/utils/__init__.py", "logicbricks/python/alpha/utils/frames.py",
+    ]
+
+
+def test_a_format_4_release(format4, tmp_path):
+    manifest = build(format4, tmp_path)
+    out = tmp_path / "out"
+    wheel = "microquant_alpha-1.0.0-py3-none-any.whl"
+    assert manifest["libraries"][0] == {
+        "name": "alpha", "distribution": "microquant-alpha", "wheel": wheel, "sha256": hashlib.sha256((out / wheel).read_bytes()).hexdigest(),
+        "requirements": {"file": "requirements.txt", "sha256": hashlib.sha256(b"numpy==2.4.6\n").hexdigest()},
+    }
+    assert manifest["libraries"][1]["package"] == "gamma_1.0.0.tar.gz"
+    assert (out / "requirements.txt").read_text() == "numpy==2.4.6\n"
+    # The release of 1.0.0, the first, whose tag is the move's parent
+    assert manifest["bricks"]["added"] == ["alpha/stats.mean", "alpha/stats.total", "alpha/tidy", "gamma/mean", "gamma/ts.scaled"]
+    # The repo as a workspace, without the agents' and CI's files or this folder
+    assert list(source_archive(tmp_path)) == [
+        "LICENSE", "NOTICE", "README.md", "answers/mean.json", "dagboards/Mean.dgb", "dagboards/README.md", "dagboards/index.json",
+        "logicbricks/python/alpha/__init__.py", "logicbricks/python/alpha/data/prices.csv", "logicbricks/python/alpha/stats/__init__.py",
+        "logicbricks/python/alpha/stats/mean.py", "logicbricks/python/alpha/stats/total.py", "logicbricks/python/alpha/tidy.py",
+        "logicbricks/python/alpha/utils/__init__.py", "logicbricks/python/alpha/utils/frames.py",
+        "logicbricks/r/gamma/DESCRIPTION", "logicbricks/r/gamma/NAMESPACE", "logicbricks/r/gamma/R/scale.R", "logicbricks/r/gamma/inst/bricks/mean.R",
+        "logicbricks/r/gamma/inst/bricks/ts/scaled.R", "logicbricks/r/gamma/tests/testthat/test-mean.R",
+        "pyenv.json", "renv.json", "requirements.in", "requirements.txt", "settings.json",
+    ]
+    assert manifest["dirty"] is False
+    format4.write("settings.json", (format4.root / "settings.json").read_text().replace("Test bricks.", "Bricks."))
+    assert build(format4, tmp_path)["dirty"] is True
+
+
+def test_the_api_check_describes_each_library_where_it_was_at_the_release(at_root, tmp_path, monkeypatch):
+    tagged = released(at_root)
+    to_format4(at_root)
+    at_root.write("logicbricks/python/alpha/stats/mean.py", brick("return 0"))
+    at_root.commit()
+    described = []
+
+    def describe(self, python, folder):
+        described.append((Path(folder), (Path(folder) / "pyproject.toml").is_file()))
+        modules = described_modules(folder)
+        return {name.partition(".")[2]: {"doc": modules[name][1].decode()} for name in release.brick_ids("alpha", modules).values()}
+
+    monkeypatch.setattr(release.ApiCheck, "venv", lambda self, folder: "python")
+    monkeypatch.setattr(release.ApiCheck, "describe", describe)
+    node = tmp_path / "node"
+    node.write_text(f"#!{sys.executable}\nimport json, sys\nbricks = json.load(sys.stdin)\n"
+                    "print(json.dumps({brick: 'breaking' if apis['after'] != apis['before'] else 'same' for brick, apis in bricks.items()}))\n")
+    node.chmod(0o755)
+    api = release.ApiCheck(node=str(node), workspace=workspace(tmp_path))
+    assert api(at_root.root, tagged, release.library_folders(at_root.root), ["alpha/stats.mean", "alpha/tidy"]) == {
+        "alpha/stats.mean": "breaking", "alpha/tidy": "same",
+    }
+    # At the release, the format-3 library at its worktree's root, and now, the format-4 workspace
+    assert [has_pyproject for _, has_pyproject in described] == [True, False]
+    assert described[1][0] == at_root.root
+
+
 # This repo
 
 
@@ -1180,3 +1417,34 @@ def test_a_release_from_a_clean_clone(tmp_path, at_root_layout):
         # The script isn't the library's
         assert not any(name.startswith("release/") for name in z.namelist())
         assert "Version: 1.0.1\n" in z.read("test_alpha-1.0.1.dist-info/METADATA").decode()
+
+
+@pytest.mark.slow
+def test_a_format_4_release_from_a_clean_clone(tmp_path):
+    origin = Repo(tmp_path / "origin", at_root=True)
+    origin.tag("1.0.0")
+    to_format4(origin, "1.0.1")
+    origin.write("logicbricks/python/alpha/stats/mean_test.py", "def test_mean():\n    pass\n")
+    origin.write("release/release.py", Path(release.__file__).read_text())
+    head = origin.commit()
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin.root), str(clone)], check=True)
+    out = tmp_path / "out"
+    result = subprocess.run([sys.executable, str(clone / "release" / "release.py"), "build", "--out", str(out)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"{out}: 1.0.1, microquant_alpha-1.0.1-py3-none-any.whl, 0 samples; since v1.0.0, 0 bricks added, 0 changed and 0 removed\n"
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert (manifest["commit"], manifest["dirty"], manifest["libraries"][0]["distribution"]) == (head, False, "microquant-alpha")
+    # The checkout keeps no pyproject.toml
+    assert subprocess.run(["git", "-C", str(clone), "status", "--porcelain"], capture_output=True, text=True).stdout == ""
+    with zipfile.ZipFile(out / manifest["libraries"][0]["wheel"]) as z:
+        names = z.namelist()
+        metadata = z.read("microquant_alpha-1.0.1.dist-info/METADATA").decode()
+    # The library's package, as format 3's wheel holds it, without its tests or anything else of the repo
+    assert sorted(name for name in names if ".dist-info/" not in name) == [
+        "alpha/__init__.py", "alpha/data/prices.csv", "alpha/stats/__init__.py", "alpha/stats/mean.py", "alpha/stats/total.py",
+        "alpha/tidy.py", "alpha/utils/__init__.py", "alpha/utils/frames.py",
+    ]
+    for line in ("Name: microquant-alpha", "Version: 1.0.1", "Summary: Test bricks.", "Requires-Python: >=3.11", "Requires-Dist: numpy>=2.1",
+                 "License-Expression: Apache-2.0", "License-File: LICENSE", "License-File: NOTICE"):
+        assert f"\n{line}\n" in metadata

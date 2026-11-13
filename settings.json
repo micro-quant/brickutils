@@ -1,0 +1,7 @@
+{
+  "format": 4,
+  "name": "brickutils",
+  "description": "microQuant's utility bricks: casts, dataframe cells, timeseries and dates.",
+  "version": "1.5.0",
+  "library": { "python": "brickutils" }
+}

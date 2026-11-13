@@ -1,6 +1,13 @@
-"""Releases this repo's libraries: the Python library, with its pyproject.toml, and the R library,
-with its DESCRIPTION, at the repo's root or in its py/ and r/ folders, which always carry one
-version, and the samples beside them, in dagboards/ and answers/.
+"""Releases this repo's libraries, which always carry one version, and the samples beside them, in
+dagboards/ and answers/. The repo is a workspace in one of the dagboard.ai app's two formats:
+- format 4: settings.json names the libraries and gives their version, pyenv.json and renv.json
+  declare what they need of the app's managed environment, the Python library's import package is
+  logicbricks/python/<library>/, and the R library's package logicbricks/r/<library>/, with its
+  DESCRIPTION, which carries the version too;
+- format 3: the Python library, with its pyproject.toml, and the R library, with its DESCRIPTION,
+  at the repo's root or in its py/ and r/ folders.
+A library's bricks have the same ids in both, so a release lists the bricks changed since one made
+in the other format by where each library was then.
 
     python release/release.py build [--out <dir>] [--since <ref>] [--python <exe>] [--unbumped]
     python release/release.py bump [--workspace <dir>] [--python <exe>] [--node <exe>]
@@ -13,17 +20,21 @@ The versions are semver, X.Y.Z, and a release is the commit tagged vX.Y.Z, so th
 brick's API changed.
 
 build writes a release into <dir>, dist/ beside this script by default, which it empties first:
-- the Python library's wheel, as the dagboard.ai app's build makes it: pip wheel --no-deps of its
-  folder;
+- the Python library's wheel, pip wheel --no-deps of its folder in format 3, and in format 4, of a
+  copy of its package with a pyproject.toml that this script writes, for hatchling, so the repo
+  keeps none: microquant-<library>, with settings.json's version and description, pyenv.json's
+  Python and requirements.in's packages;
+- requirements.txt, the pins the workers install the Python library's wheel with;
 - the R library's source package, <Package>_<Version>.tar.gz, laid out as R CMD build lays it
   out, which tarfile writes with fixed times, owners, modes and order, so that the same files
   always give the same bytes and no R is needed;
 - the samples, as they are: dagboards/, each a .dgb file, and their index.json, and answers/, the
   web answers recorded for them;
 - source.zip, the repo as a source, which the dagboard.ai app pins by its SHA-256 and reads the
-  libraries and samples from: the files of the libraries' folders and the samples' as the repo has
-  them, in their layout, none hidden, as a zip whose entries are in order with the same time, so
-  that the same files always give the same bytes;
+  libraries and samples from: in format 4 the workspace, and in format 3 the files of the
+  libraries' folders and the samples', in the repo's layout, none hidden, such as .claude/ and
+  .github/, and none of the agents' instructions, AGENTS.md and CLAUDE.md, as a zip whose entries
+  are in order with the same time, so that the same files always give the same bytes;
 - manifest.json: the version, the commit, the previous release, each library's wheel or source
   package with its SHA-256, each sample's file with its SHA-256, the source archive with its
   SHA-256, and the bricks added, changed and removed since the previous release, by brick id,
@@ -40,9 +51,11 @@ bump sets every library's version to the release after the newest tag, by what c
 the next major when a brick was removed or its API broke; the next minor when one was added or its
 API only grew; the next patch when only bricks' code changed; and none when no brick changed, as
 when only samples or data did. The first, with no tag, is 1.0.0 or the libraries' version, whichever
-is newer. A brick's API is its inputs and outputs, which the dagboard.ai workspace's API check,
-the Pyodide host's build/release-api.ts, compares as the app's editor does, from bridge_core.library's
-description of the library at the tag and now, or an R brick's roxygen tags. That runs only when
+is newer. In format 4, a bump given --workspace also raises the managed environment's release that
+pyenv.json and renv.json need to the workspace's ENVIRONMENT_RELEASE. A brick's API is its inputs
+and outputs, which the dagboard.ai workspace's API check, the Pyodide host's build/release-api.ts,
+compares as the app's editor does, from bridge_core.library's description of the library at the
+tag, from where it was there, and now, or an R brick's roxygen tags. That runs only when
 bricks' code changed since a release, and needs --workspace, a checkout of the dagboard.ai workspace
 after npm ci, and node, --node; the description runs in a venv of each Python library's
 requirements that --python makes in .build/ here. Without --workspace, a command that needs the
@@ -96,9 +109,34 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # The repo's root, which holds this folder and the libraries
 ROOT = HERE.parent
-# Each language's folder and the file that makes a folder a library of it. A library is at the
-# repo's root, or in its language's folder there: py/ for Python and r/ for R
+# Workspace format 3: each language's folder and the file that makes a folder a library of it. A
+# library is at the repo's root, or in its language's folder there: py/ for Python and r/ for R
 LANGUAGES = {"py": "pyproject.toml", "r": "DESCRIPTION"}
+# Workspace format 4, the dagboard.ai app's layout of a workspace, which a repo is in when it has
+# any of these at its root. settings.json names the libraries and gives their version, pyenv.json
+# and renv.json declare what each needs of the app's managed environment, and each library's code
+# is in logicbricks/: the Python library's import package in logicbricks/python/<library>/, and the
+# R library's package in logicbricks/r/<library>/. A library's bricks have the same ids in both
+# formats, since its package's folder has the library's name in both.
+SETTINGS = "settings.json"
+PYENV = "pyenv.json"
+RENV = "renv.json"
+LOGICBRICKS = "logicbricks"
+PYTHON_BRICKS = f"{LOGICBRICKS}/python"
+R_BRICKS = f"{LOGICBRICKS}/r"
+WORKSPACE_FORMAT = 4
+# The Python library's name when settings.json names none, as the app reads it
+DEFAULT_PYTHON_LIBRARY = "workspace"
+# Format 4 names no distribution: a Python library's wheel is microquant-<library>
+DISTRIBUTION_PREFIX = "microquant-"
+# The licence the libraries' repos carry, in their LICENSE, which a format-4 library's wheel names
+WHEEL_LICENSE = "Apache-2.0"
+# The files at a format-4 repo's root that its wheel carries, where the repo has them
+WHEEL_README = "README.md"
+WHEEL_LICENSE_FILES = ("LICENSE", "NOTICE")
+# The agents' instructions, which no release carries, wherever they are: hidden files, such as
+# .claude/ and .github/, are left out too
+AGENT_FILES = ("AGENTS.md", "CLAUDE.md")
 # The time an R source package gives each of its files, 1980-01-01, as a wheel's zip does,
 # so that its bytes don't depend on when the files were written
 R_PACKAGE_TIME = 315532800
@@ -116,6 +154,8 @@ SOURCE_ARCHIVE = "source.zip"
 # the same bytes
 SOURCE_TIME = (1980, 1, 1, 0, 0, 0)
 FORMAT = "library-release/1"
+# The Python library's pins, which the workers install its wheel with, and which a release carries
+REQUIREMENTS = "requirements.txt"
 
 # A version as PEP 440 normalizes it, which is how a wheel's file name writes it: X.Y.Z
 SEMVER_VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
@@ -130,6 +170,11 @@ BREAKING, COMPATIBLE, SAME = "breaking", "compatible", "same"
 # The dagboard.ai workspace's API check, and bridge_core and its *_pb2 modules, which describe a
 # library's bricks, by their paths in a checkout of it
 RELEASE_API = Path("singleuser", "workers", "pyodide-host", "build", "release-api.ts")
+# Where the workspace names its managed environment's release, ENVIRONMENT_RELEASE, which bump
+# writes as the release that a format-4 library's pyenv.json and renv.json need
+ENVIRONMENT_PLAN = Path("singleuser", "workers", "pyodide-host", "build", "plan.ts")
+# A managed environment's release, such as py-2026.10 or py-2026.10.2
+ENVIRONMENT_RELEASE = re.compile(r"^py-(\d{4})\.(0[1-9]|1[0-2])(?:\.([1-9]\d{0,5}))?$")
 BRIDGE_CORE = Path("common", "workers", "py")
 BRIDGE_CORE_PATH = (BRIDGE_CORE, Path("common", "contracts", "shared", "py"))
 # Describes the bricks of the library in the folder argv[1] with bridge_core.library, as {<module path>:
@@ -214,10 +259,143 @@ def refuse_shallow(repo, hint="git fetch --unshallow --tags"):
 
 
 def library_folders(root=ROOT):
-    """The folders of the libraries at `root`, the Python one first and then the R one: the root
-    itself, or its language's folder, that holds the file that makes it a library."""
+    """The folders of the libraries at `root`, the Python one first and then the R one. In format 4,
+    logicbricks/python, which holds the Python library's package, and logicbricks/r/<library>, the
+    R library's package, each where settings.json's library is there. In format 3, the root itself,
+    or its language's folder, that holds the file that makes it a library."""
     root = Path(root)
+    if is_format4(root):
+        names = library_names(read_settings(root))
+        python = [root / PYTHON_BRICKS] if (root / PYTHON_BRICKS / names["python"] / "__init__.py").is_file() else []
+        r = [root / R_BRICKS / names["r"]] if "r" in names and (root / R_BRICKS / names["r"] / "DESCRIPTION").is_file() else []
+        return python + r
     return [folder for language, marker in LANGUAGES.items() for folder in (root, root / language) if (folder / marker).is_file()]
+
+
+# Workspace format 4
+
+
+def is_format4_listing(names):
+    """Whether a repo's root, by the names at its top, is a workspace in format 4: it has
+    settings.json, pyenv.json, renv.json or logicbricks/, which only format 4 has."""
+    return any(name in (SETTINGS, PYENV, RENV, LOGICBRICKS) for name in names)
+
+
+def is_format4(root):
+    """Whether the repo at `root` is a workspace in format 4 (is_format4_listing)."""
+    root = Path(root)
+    return root.is_dir() and is_format4_listing(os.listdir(root))
+
+
+def workspace_of(folder):
+    """The format-4 workspace whose library is at `folder`, logicbricks/python or
+    logicbricks/r/<library> in it, or None when `folder` isn't one."""
+    folder = Path(folder)
+    if folder.name == "python" and folder.parent.name == LOGICBRICKS:
+        return folder.parent.parent
+    if folder.parent.name == "r" and folder.parent.parent.name == LOGICBRICKS:
+        return folder.parent.parent.parent
+    return None
+
+
+def read_format_file(text, where):
+    """One of format 4's JSON files, as the object it holds, refusing one that isn't an object or is
+    of another format than 4."""
+    try:
+        value = json.loads(text)
+    except ValueError as err:
+        raise ReleaseError(f"{where} isn't JSON: {err}") from None
+    if not isinstance(value, dict) or value.get("format") != WORKSPACE_FORMAT:
+        raise ReleaseError(f"{where} isn't a file of workspace format {WORKSPACE_FORMAT}: it needs \"format\": {WORKSPACE_FORMAT}")
+    return value
+
+
+def read_settings(root):
+    """The settings.json of the format-4 workspace at `root`, or {} when it has none."""
+    path = Path(root) / SETTINGS
+    return read_format_file(path.read_text(), path) if path.is_file() else {}
+
+
+def read_pyenv(root):
+    """The pyenv.json of the format-4 workspace at `root`, or {} when it has none."""
+    path = Path(root) / PYENV
+    return read_format_file(path.read_text(), path) if path.is_file() else {}
+
+
+def library_names(settings):
+    """A format-4 workspace's libraries' names, by language, as the app reads them from its
+    settings.json: `python` is library.python, or `workspace`, and `r` is library.r, or else the
+    Python library's name when that's letters and digits alone, as an R package's name is."""
+    library = settings.get("library") or {}
+    python = library.get("python", DEFAULT_PYTHON_LIBRARY)
+    r = library.get("r", python if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", python) else None)
+    return {"python": python, **({"r": r} if r else {})}
+
+
+def read_workspace_project(text, where):
+    """The name, distribution and version of a format-4 workspace's Python library, from its
+    settings.json's text: its distribution is its name, as the app and bridge_core name it, since
+    format 4 names none."""
+    settings = read_format_file(text, where)
+    name = library_names(settings)["python"]
+    if not isinstance(settings.get("version"), str):
+        raise ReleaseError(f"{where} has no version")
+    return {"name": name, "distribution": name, "version": settings["version"]}
+
+
+def describe_folder(folder):
+    """The folder that bridge_core.library describes the Python library at `folder` from, which
+    holds its requirements.txt too: the format-4 workspace, or the format-3 library's own folder."""
+    return workspace_of(folder) or Path(folder)
+
+
+def wheel_distribution(folder):
+    """The distribution of the wheel of the Python library at `folder`: in format 4,
+    microquant-<library>, and in format 3, its pyproject.toml's [project] name."""
+    project = project_of(folder)
+    return DISTRIBUTION_PREFIX + project["name"] if workspace_of(folder) else project["distribution"]
+
+
+def package_modules(modules, package):
+    """The modules of `modules`, by module name, that are the package `package`'s: the only ones a
+    format-4 library's folder, logicbricks/python, holds as the library, which may hold others."""
+    return {name: module for name, module in modules.items() if name == package or name.startswith(package + ".")}
+
+
+def set_json_value(path, key, value):
+    """Writes `value`, a string, as the top-level `key` of the JSON object at `path`, changing
+    nothing else of its text where it has the key, and adding it at the end where it doesn't."""
+    text = Path(path).read_text()
+    current = json.loads(text)
+    if key in current:
+        pattern = rf'^([ \t]*\{{?[ \t]*"{re.escape(key)}"[ \t]*:[ \t]*)"[^"\n]*"'
+        changed, count = re.subn(pattern, lambda match: match.group(1) + json.dumps(value), text, count=1, flags=re.MULTILINE)
+        if count == 1 and json.loads(changed) == {**current, key: value}:
+            Path(path).write_text(changed)
+            return
+    Path(path).write_text(json.dumps({**current, key: value}, indent=2, ensure_ascii=False) + "\n")
+
+
+def release_key(name):
+    """A managed environment's release, such as py-2026.10.2, as a key that sorts releases by age,
+    or None when it isn't one."""
+    match = ENVIRONMENT_RELEASE.match(name or "")
+    return match and (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def set_environment_release(root, name):
+    """Writes the managed environment's release `name` as the release that the format-4 workspace
+    at `root` needs, in its pyenv.json and its renv.json, where it has each and that's newer than
+    the one it names, and gives the files it changed."""
+    changed = []
+    for file in (PYENV, RENV):
+        path = Path(root) / file
+        if path.is_file():
+            current = read_format_file(path.read_text(), path).get("release")
+            if release_key(current) is None or release_key(current) < release_key(name):
+                set_json_value(path, "release", name)
+                changed.append(path)
+    return changed
 
 
 def is_r(folder):
@@ -271,13 +449,21 @@ def read_package(text, where):
 
 
 def project_of(folder):
-    """The library's name, distribution and version, from its pyproject.toml or its DESCRIPTION."""
-    path = folder / ("DESCRIPTION" if is_r(folder) else "pyproject.toml")
-    return (read_package if is_r(folder) else read_project)(path.read_text(), path)
+    """The library's name, distribution and version, from its DESCRIPTION, or for a Python library,
+    its workspace's settings.json in format 4 and its pyproject.toml in format 3."""
+    folder = Path(folder)
+    if is_r(folder):
+        path = folder / "DESCRIPTION"
+        return read_package(path.read_text(), path)
+    workspace = workspace_of(folder)
+    if workspace:
+        return read_workspace_project((workspace / SETTINGS).read_text(), workspace / SETTINGS)
+    return read_project((folder / "pyproject.toml").read_text(), folder / "pyproject.toml")
 
 
 def libraries_version(folders):
-    """The version that every library carries, in its pyproject.toml or its DESCRIPTION, which must be one."""
+    """The version that every library carries, which must be one: a Python library's in settings.json
+    in format 4, or its pyproject.toml in format 3, and an R library's in its DESCRIPTION."""
     versions = {project_of(folder)["name"]: project_of(folder)["version"] for folder in folders}
     if not versions:
         raise ReleaseError("There is no library to release")
@@ -315,11 +501,16 @@ def set_description_version(path, version):
 
 
 def set_library_version(folder, version):
-    """Writes `version` as the library's version, in its pyproject.toml or its DESCRIPTION."""
+    """Writes `version` as the library's version: in its DESCRIPTION, for an R library, and in its
+    workspace's settings.json in format 4, or its pyproject.toml in format 3."""
+    folder = Path(folder)
+    workspace = workspace_of(folder)
     if is_r(folder):
         set_description_version(folder / "DESCRIPTION", version)
-    else:
+    elif not workspace:
         set_version(folder / "pyproject.toml", version)
+    if workspace:
+        set_json_value(workspace / SETTINGS, "version", version)
 
 
 # A library's modules, at a commit or as its folder holds them now
@@ -389,7 +580,12 @@ def prefix_of(repo, folder):
 
 def blobs_at(repo, ref, folder, wanted):
     """The files of a library's folder at `ref` that `wanted` takes, by their path in the folder, {path: bytes}."""
-    prefix = prefix_of(repo, folder)
+    return blobs_under(repo, ref, prefix_of(repo, folder), wanted)
+
+
+def blobs_under(repo, ref, prefix, wanted):
+    """The files under `prefix`, a folder's path from the repo's root ending in /, or "" for the
+    root, at `ref`, that `wanted` takes, by their path from it, {path: bytes}."""
     listing = git(repo, "ls-tree", "-r", "-z", ref, "--", *([prefix] if prefix else [])).decode().split("\0")
     blobs = []
     for entry in filter(None, listing):
@@ -504,21 +700,86 @@ def changed_bricks(old, new):
 
 
 def library_now(folder):
+    """The library at `folder` as its files are now: an R library as r_library gives it, and a
+    Python library as {"name", "distribution", "version", "modules"}, its modules by module name."""
+    folder = Path(folder)
     if is_r(folder):
         return r_library(files_on_disk(folder, is_r_file), folder / "DESCRIPTION")
-    return {**project_of(folder), "modules": modules_of(files_on_disk(folder))}
+    project = project_of(folder)
+    modules = modules_of(files_on_disk(folder))
+    return {**project, "modules": package_modules(modules, project["name"]) if workspace_of(folder) else modules}
+
+
+def blob_at(repo, ref, path):
+    """The bytes of the file at `path`, from the repo's root, at `ref`, or None when there's none."""
+    result = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{ref}:{path}"], capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def libraries_at(repo, ref, root):
+    """The libraries of the repo at `ref` whose root is `root`'s path, in the format the repo has
+    there, each {"language": "py" or "r", "name", "format": 3 or 4, "prefix", "describe", "settings"}:
+    the path of its folder from the repo's root (library_folders), the path of the folder that
+    bridge_core.library describes a Python library from (describe_folder), each ending in / or ""
+    for the root, and, in format 4, the text of settings.json, or None."""
+    base = prefix_of(repo, root)
+    listing = git(repo, "ls-tree", "--name-only", "-z", ref, "--", *([base] if base else [])).decode().split("\0")
+    names = [path[len(base):] for path in filter(None, listing)]
+    found = []
+    if is_format4_listing(names):
+        text = blob_at(repo, ref, f"{base}{SETTINGS}")
+        settings = read_format_file(text.decode(), f"{ref}:{base}{SETTINGS}") if text is not None else {}
+        named = library_names(settings)
+        found.append({"language": "py", "name": named["python"], "format": 4, "prefix": f"{base}{PYTHON_BRICKS}/", "describe": base, "settings": text})
+        if "r" in named:
+            prefix = f"{base}{R_BRICKS}/{named['r']}/"
+            found.append({"language": "r", "name": named["r"], "format": 4, "prefix": prefix, "describe": prefix, "settings": text})
+        return found
+    for language, marker in LANGUAGES.items():
+        for prefix in (base, f"{base}{language}/"):
+            text = blob_at(repo, ref, prefix + marker)
+            if text is not None:
+                read = read_package if language == "r" else read_project
+                name = read(text.decode(), f"{ref}:{prefix}{marker}")["name"]
+                found.append({"language": language, "name": name, "format": 3, "prefix": prefix, "describe": prefix, "settings": None})
+    return found
+
+
+def locate_at(repo, ref, folder):
+    """Where the library at `folder` was at `ref`, as libraries_at gives it, whichever format the
+    repo had there: the library of its language with its name, or else the one in its folder, or
+    None when there was none. A format-3 library's folder is the root or in it, and a format-4
+    library's root is its workspace."""
+    folder = Path(folder)
+    language = "r" if is_r(folder) else "py"
+    workspace = workspace_of(folder)
+    roots = [workspace] if workspace else [folder, folder.parent] if folder.name in LANGUAGES else [folder]
+    name = project_of(folder)["name"]
+    candidates = [found for root in roots for found in libraries_at(repo, ref, root) if found["language"] == language]
+    return (next((found for found in candidates if found["name"] == name), None)
+            or next((found for found in candidates if found["prefix"] == prefix_of(repo, folder)), None))
 
 
 def library_at(repo, ref, folder):
-    where = prefix_of(repo, folder)
-    if is_r(folder):
-        files = blobs_at(repo, ref, folder, is_r_file)
-        return r_library(files, f"{ref}:{where}DESCRIPTION") if "DESCRIPTION" in files else None
-    files = blobs_at(repo, ref, folder, lambda path: is_module(path) or path == "pyproject.toml")
+    """The library at `folder` as it was at `ref`, as library_now gives it, wherever it was there
+    (locate_at), or None when it wasn't there."""
+    found = locate_at(repo, ref, folder)
+    if found is None:
+        return None
+    prefix = found["prefix"]
+    if found["language"] == "r":
+        files = blobs_under(repo, ref, prefix, is_r_file)
+        return r_library(files, f"{ref}:{prefix}DESCRIPTION") if "DESCRIPTION" in files else None
+    if found["format"] == WORKSPACE_FORMAT:
+        settings = read_format_file(found["settings"].decode(), f"{ref}:{found['describe']}{SETTINGS}") if found["settings"] else {}
+        name = found["name"]
+        modules = package_modules(modules_of(blobs_under(repo, ref, prefix, is_module)), name)
+        return {"name": name, "distribution": name, "version": settings.get("version"), "modules": modules} if modules else None
+    files = blobs_under(repo, ref, prefix, lambda path: is_module(path) or path == "pyproject.toml")
     pyproject = files.pop("pyproject.toml", None)
     if pyproject is None:
         return None
-    return {**read_project(pyproject.decode(), f"{ref}:{where}pyproject.toml"), "modules": modules_of(files)}
+    return {**read_project(pyproject.decode(), f"{ref}:{prefix}pyproject.toml"), "modules": modules_of(files)}
 
 
 def bricks_between(repo, old, new, folders):
@@ -646,20 +907,100 @@ def previous_release(repo, folders, version, unbumped):
     return previous, bricks_since(repo, previous["commit"] if previous else None, folders)
 
 
+def requirement_lines(path):
+    """The requirements a requirements file lists, as written, without its comments and blank lines."""
+    lines = (line.split(" #")[0].strip() for line in Path(path).read_text().splitlines() if not line.lstrip().startswith("#"))
+    return [line for line in lines if line]
+
+
+def toml_string(value):
+    """`value` as a TOML basic string, which JSON's escapes are."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def toml_list(values):
+    return "[" + ", ".join(toml_string(value) for value in values) + "]"
+
+
+def wheel_project(folder):
+    """The pyproject.toml that builds the wheel of the format-4 Python library at `folder`,
+    logicbricks/python in its workspace, with hatchling: the distribution microquant-<library>, at
+    settings.json's version, with its description, the README, the licence and its files, where the
+    repo has them, pyenv.json's python, and requirements.in's packages, whose floors the workers'
+    requirements.txt meets. The wheel holds the library's package, without its tests."""
+    workspace = workspace_of(folder)
+    settings, pyenv = read_settings(workspace), read_pyenv(workspace)
+    project = project_of(folder)
+    package = f"{PYTHON_BRICKS}/{project['name']}"
+    requirements = workspace / "requirements.in"
+    lines = [
+        "# Written by release/release.py to build the library's wheel, and not kept",
+        "[build-system]",
+        'requires = ["hatchling>=1.27"]',
+        'build-backend = "hatchling.build"',
+        "",
+        "[project]",
+        f"name = {toml_string(DISTRIBUTION_PREFIX + project['name'])}",
+        f"version = {toml_string(project['version'])}",
+    ]
+    if isinstance(settings.get("description"), str):
+        lines.append(f"description = {toml_string(settings['description'])}")
+    if (workspace / WHEEL_README).is_file():
+        lines.append(f"readme = {toml_string(WHEEL_README)}")
+    licenses = [name for name in WHEEL_LICENSE_FILES if (workspace / name).is_file()]
+    if licenses:
+        lines += [f"license = {toml_string(WHEEL_LICENSE)}", f"license-files = {toml_list(licenses)}"]
+    if isinstance(pyenv.get("python"), str):
+        lines.append(f"requires-python = {toml_string(pyenv['python'])}")
+    lines += [
+        f"dependencies = {toml_list(requirement_lines(requirements) if requirements.is_file() else [])}",
+        "",
+        "[tool.hatch.build.targets.wheel]",
+        f"packages = {toml_list([package])}",
+        f'exclude = {toml_list(["*_test.py", f"{package}/tests"])}',
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def wheel_files(folder):
+    """The files that the wheel of the format-4 Python library at `folder` is built from, by their
+    path from its workspace: its package's files that git tracks, or would add, but none in
+    __pycache__, and the README and licence files at the root, as wheel_project names them."""
+    workspace = workspace_of(folder)
+    repo = Path(git_text(workspace, "rev-parse", "--show-toplevel"))
+    package = workspace / PYTHON_BRICKS / project_of(folder)["name"]
+    base = prefix_of(repo, workspace)
+    listed = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", prefix_of(repo, package)).decode().split("\0")
+    files = {path[len(base):] for path in filter(None, listed) if "__pycache__" not in path.split("/") and (repo / path).is_file()}
+    files.update(name for name in (WHEEL_README, *WHEEL_LICENSE_FILES) if (workspace / name).is_file())
+    return sorted(files)
+
+
 def build_wheel(python, folder, into):
-    """Builds the library at `folder` into a wheel in `into`, as the dagboard.ai app's build does, and
-    gives its path."""
-    project = read_project((folder / "pyproject.toml").read_text(), folder / "pyproject.toml")
+    """Builds the Python library at `folder` into a wheel in `into`, and gives its path. In format 4,
+    which has no pyproject.toml, from a copy of the files the wheel holds beside the pyproject.toml
+    that wheel_project writes, so the repo's checkout keeps none; in format 3, from its folder."""
+    folder = Path(folder)
+    project = {**project_of(folder), "distribution": wheel_distribution(folder)}
     with tempfile.TemporaryDirectory(dir=into) as tmp:
-        command = [python, "-m", "pip", "wheel", "--no-deps", "--quiet", "--disable-pip-version-check", "-w", tmp, str(folder)]
+        source = folder
+        workspace = workspace_of(folder)
+        if workspace:
+            source = Path(tmp) / "project"
+            for path in wheel_files(folder):
+                (source / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(workspace / path, source / path)
+            (source / "pyproject.toml").write_text(wheel_project(folder))
+        wheels = Path(tmp) / "wheels"
+        command = [python, "-m", "pip", "wheel", "--no-deps", "--quiet", "--disable-pip-version-check", "-w", str(wheels), str(source)]
         if subprocess.run(command).returncode != 0:
             raise ReleaseError(f"pip wheel failed for {folder}")
-        built = [name for name in os.listdir(tmp) if name.endswith(".whl")]
+        built = [name for name in os.listdir(wheels) if name.endswith(".whl")] if wheels.is_dir() else []
         # A wheel's file name starts with its name, with _ for -, and its version
         prefix = f"{re.sub(r'[-_.]+', '_', project['distribution']).lower()}-{project['version']}-"
         if len(built) != 1 or not built[0].lower().startswith(prefix):
             raise ReleaseError(f"pip wheel made {', '.join(built) or 'no wheel'} for {project['distribution']} {project['version']}")
-        return Path(shutil.move(os.path.join(tmp, built[0]), into / built[0]))
+        return Path(shutil.move(wheels / built[0], Path(into) / built[0]))
 
 
 def r_package_files(folder):
@@ -726,21 +1067,34 @@ def sample_files(root):
     )
 
 
-def source_files(repo, root, folders):
-    """The files of the libraries' folders and the samples' at `root`, by their path from it,
-    sorted, as the source archive holds them: those git tracks, and those it would add, but none
-    hidden, such as .github/, none in __pycache__, and not this folder's, which a library at the root
-    holds too but isn't the library's."""
-    sources = [*folders, *(root / folder for folder in SAMPLE_FOLDERS if (root / folder).is_dir())]
+def source_pathspecs(repo, root, folders):
+    """git's pathspecs of the files that make the source at `root`: in format 4, the whole
+    workspace, and in format 3, the libraries' folders and the samples'; and not this folder's,
+    which isn't the libraries'."""
+    root = Path(root)
+    if is_format4(root):
+        sources = [root]
+    else:
+        sources = [*folders, *(root / folder for folder in SAMPLE_FOLDERS)]
     paths = sorted({prefix_of(repo, folder) or "." for folder in sources})
     exclude = [f":(exclude){prefix_of(repo, HERE)}"] if HERE.is_relative_to(root.resolve()) and HERE != root.resolve() else []
-    listed = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths, *exclude).decode().split("\0")
+    return [*paths, *exclude]
+
+
+def source_files(repo, root, folders):
+    """The files of the source at `root` (source_pathspecs), by their path from it, sorted, as the
+    source archive holds them: those git tracks, and those it would add, but none hidden, such as
+    .claude/ and .github/, none in __pycache__, and none of the agents' instructions, AGENTS.md and
+    CLAUDE.md. In format 4 that's the repo as a workspace, which the app reads: its settings.json,
+    pyenv.json, logicbricks/ and the rest, with its requirements and its licence."""
+    root = Path(root)
+    listed = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *source_pathspecs(repo, root, folders)).decode().split("\0")
     base = prefix_of(repo, root)
     found = set()
     for path in filter(None, listed):
         relative = path[len(base):]
         parts = relative.split("/")
-        if any(part.startswith(".") or part == "__pycache__" for part in parts) or not (root / relative).is_file():
+        if any(part.startswith(".") or part == "__pycache__" for part in parts) or parts[-1] in AGENT_FILES or not (root / relative).is_file():
             continue
         found.add(relative)
     return sorted(found)
@@ -765,10 +1119,7 @@ def build_source_archive(repo, root, folders, into):
 def is_dirty(repo, root, folders):
     """Whether the libraries or the samples at `root` have changes not committed. A library at the
     root holds this folder too, which isn't the library's."""
-    sources = [*folders, *(root / folder for folder in SAMPLE_FOLDERS)]
-    paths = [prefix_of(repo, folder) or "." for folder in sources]
-    exclude = [f":(exclude){prefix_of(repo, HERE)}"] if HERE.is_relative_to(root.resolve()) and HERE != root.resolve() else []
-    return git_text(repo, "status", "--porcelain", "--", *paths, *exclude) != ""
+    return git_text(repo, "status", "--porcelain", "--", *source_pathspecs(repo, root, folders)) != ""
 
 
 def build(out, since=None, python=sys.executable, unbumped=False, root=ROOT):
@@ -796,7 +1147,13 @@ def build(out, since=None, python=sys.executable, unbumped=False, root=ROOT):
     for folder in python_folders(folders):
         project = project_of(folder)
         wheel = build_wheel(python, folder, out)
-        libraries_built.append({"name": project["name"], "distribution": project["distribution"], "wheel": wheel.name, "sha256": sha256(wheel)})
+        built = {"name": project["name"], "distribution": wheel_distribution(folder), "wheel": wheel.name, "sha256": sha256(wheel)}
+        # The pins the workers install the wheel with, which it doesn't carry
+        requirements = describe_folder(folder) / REQUIREMENTS
+        if requirements.is_file():
+            shutil.copyfile(requirements, out / REQUIREMENTS)
+            built["requirements"] = {"file": REQUIREMENTS, "sha256": sha256(out / REQUIREMENTS)}
+        libraries_built.append(built)
     for folder in r_folders(folders):
         package = build_r_package(folder, out)
         project = project_of(folder)
@@ -823,12 +1180,14 @@ def build(out, since=None, python=sys.executable, unbumped=False, root=ROOT):
     return manifest
 
 
-def bump(root=ROOT, api=None, describer=None):
+def bump(root=ROOT, api=None, describer=None, environment=None):
     """Sets every library's version to the next release's (next_release), and gives it, or None when
     the version is already a release to tag, newer than every tag's, or no brick changed since the
-    newest. Then, given `describer`, writes the Python libraries' descriptions with it
-    (describe_libraries), so that they name the version the release will have. `api` is
-    next_release's, ApiCheck() by default."""
+    newest. With a version to set and `environment`, the managed environment's release that the
+    workspace's app runs, a format-4 repo's pyenv.json and renv.json then need that release, where
+    they named an older one (set_environment_release). Then, given `describer`, writes the Python
+    libraries' descriptions with it (describe_libraries), so that they name the version the release
+    will have. `api` is next_release's, ApiCheck() by default."""
     folders = library_folders(root)
     try:
         version = libraries_version(folders)
@@ -847,6 +1206,8 @@ def bump(root=ROOT, api=None, describer=None):
     if following:
         for folder in folders:
             set_library_version(folder, format_version(following))
+        if environment and is_format4(root):
+            set_environment_release(root, environment)
     if describer:
         describe_libraries(root, describer)
     return following and format_version(following)
@@ -928,7 +1289,11 @@ def library_file_path(root, name):
 
 def browser_exclude(folder):
     """The modules of the Python library at `folder` that a browser can't run, each with what's under
-    it: its pyproject.toml's [tool.bricks] browser-exclude, module paths in its package."""
+    it, by module path in its package: pyenv.json's browserExclude in format 4, and its
+    pyproject.toml's [tool.bricks] browser-exclude in format 3."""
+    workspace = workspace_of(folder)
+    if workspace:
+        return read_pyenv(workspace).get("browserExclude", [])
     pyproject = tomllib.loads((Path(folder) / "pyproject.toml").read_text())
     return pyproject.get("tool", {}).get("bricks", {}).get("browser-exclude", [])
 
@@ -945,7 +1310,7 @@ def browser_bricks(folder):
     which bridge_core.library --browser leaves out."""
     excluded = browser_exclude(folder)
     bricks = {}
-    for name, (path, source) in modules_of(files_on_disk(folder)).items():
+    for name, (path, source) in library_now(folder)["modules"].items():
         module = name.partition(".")[2]
         if is_brick(path, source) and not any(module == prefix or module.startswith(prefix + ".") for prefix in excluded):
             bricks[module] = code_text(source.decode("utf-8", errors="replace"))
@@ -1079,8 +1444,10 @@ class ApiCheck:
                     for library in python:
                         folder = names[library]
                         venv = self.venv(folder)
-                        before = self.describe(venv, tree / os.path.relpath(folder, repo))
-                        after = self.describe(venv, folder)
+                        # Where the library was at the release, whichever format the repo had there
+                        then = locate_at(repo, ref, folder)
+                        before = self.describe(venv, tree / then["describe"]) if then else {}
+                        after = self.describe(venv, describe_folder(folder))
                         for path in wanted[library]:
                             if path in before:
                                 apis[f"{library}/{path}"] = {"before": before[path], "after": after.get(path)}
@@ -1119,7 +1486,7 @@ class ApiCheck:
         python = self.venv(folder)
         with tempfile.TemporaryDirectory(prefix="release-describe-") as scratch:
             out = Path(scratch) / "library.json"
-            command = [python, *LIBRARY_COMMAND, str(folder.resolve()), "--browser", "-o", str(out)]
+            command = [python, *LIBRARY_COMMAND, str(describe_folder(folder).resolve()), "--browser", "-o", str(out)]
             result = subprocess.run(command, capture_output=True, text=True, env=self.env(), cwd=scratch)
             if result.returncode != 0 or not out.is_file():
                 raise ReleaseError(f"bridge_core.library couldn't describe {folder}: {result.stderr.strip()}")
@@ -1132,10 +1499,11 @@ class ApiCheck:
         return {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [*path, os.environ.get("PYTHONPATH")])), "PYTHONDONTWRITEBYTECODE": "1", "TZ": "UTC"}
 
     def venv(self, folder):
-        """The Python of the venv that describes the library at `folder`, made if need be."""
-        requirements = folder / "requirements.txt"
+        """The Python of the venv that describes the library at `folder`, made if need be, with the
+        requirements.txt of the folder bridge_core.library describes it from (describe_folder)."""
+        requirements = describe_folder(folder) / REQUIREMENTS
         if not requirements.is_file():
-            raise ReleaseError(f"{folder} has no requirements.txt to describe its bricks with")
+            raise ReleaseError(f"{describe_folder(folder)} has no requirements.txt to describe its bricks with")
         dependencies = tomllib.loads((self.workspace / BRIDGE_CORE / "pyproject.toml").read_text())["project"]["dependencies"]
         protobuf = [requirement for requirement in dependencies if re.match(r"protobuf\b", requirement)]
         version = subprocess.run([self.python, "-VV"], capture_output=True, check=True).stdout
@@ -1151,8 +1519,18 @@ class ApiCheck:
             (venv / "stamp").write_text(stamp)
         return str(executable)
 
+    def environment_release(self):
+        """The managed environment's release that the workspace's app runs, its ENVIRONMENT_RELEASE,
+        such as py-2026.11, which bump writes as the one a format-4 library needs."""
+        self.require_workspace("The managed environment's release", (ENVIRONMENT_PLAN,))
+        match = re.search(r"\bENVIRONMENT_RELEASE\s*=\s*'([^']*)'", (self.workspace / ENVIRONMENT_PLAN).read_text())
+        if not match or release_key(match.group(1)) is None:
+            raise ReleaseError(f"{self.workspace / ENVIRONMENT_PLAN} names no ENVIRONMENT_RELEASE such as py-2026.10")
+        return match.group(1)
+
     def describe(self, python, folder):
-        """The metadata of the bricks of the library at `folder`, by module path in its package."""
+        """The metadata of the bricks of the library that bridge_core.library describes from `folder`,
+        by module path in its package."""
         result = subprocess.run([python, "-c", DESCRIBE, str(folder)], capture_output=True, text=True, env=self.env())
         if result.returncode != 0:
             raise ReleaseError(f"bridge_core.library couldn't describe {folder}: {result.stderr.strip()}")
@@ -1231,7 +1609,8 @@ def main(argv=None):
         else:
             # Without the workspace, bump writes no description, and status says so (described)
             describer = api.library_file if api.workspace else None
-            following = bump(api=api, describer=describer)
+            environment = api.environment_release() if api.workspace and is_format4(ROOT) else None
+            following = bump(api=api, describer=describer, environment=environment)
             if following:
                 described = "with their bricks' descriptions" if describer else "without their bricks' descriptions, which need --workspace"
                 print(f"The libraries carry {following} now, {described}: commit them")
