@@ -1,13 +1,14 @@
 name: release
 
-# Cuts this repo's releases with no person needed. Its libraries carry one version, X.Y.Z, in the
-# Python library's pyproject.toml and the R library's DESCRIPTION, and a release is the commit
-# tagged vX.Y.Z (release/README.md). On each push to aimain that changes the libraries, the samples
+# Cuts this repo's releases with no person needed. Its libraries carry one version, X.Y.Z, in
+# settings.json and the R library's DESCRIPTION, and a release is the commit tagged vX.Y.Z
+# (release/README.md). On each push to aimain that changes the libraries, the samples
 # or the release script, and hourly, it asks release/release.py status what the release needs next:
 # - an untagged version whose bricks' descriptions, .dagboard/libraries/<library>.json, are current:
 #   it tags this commit with its tag, so the tag's tree holds them, builds the release there with
-#   the tag's own release.py and publishes it as a GitHub release, with the wheel, the R source
-#   package, manifest.json, the samples in samples.zip, the source archive source.zip and the notes,
+#   the tag's own release.py and publishes it as a GitHub release, with the wheel and its
+#   requirements.txt, the R source package, manifest.json, the samples in samples.zip, the source
+#   archive source.zip and the notes,
 #   as the repo has each. A tagged version with no GitHub release yet, such as one a person tagged,
 #   is published from its tag the same way;
 # - an untagged version whose descriptions aren't current, as after a person set the version, or a
@@ -38,7 +39,7 @@ name: release
 on:
   push:
     branches: [aimain]
-    paths: ['brickutils/**', 'pyproject.toml', 'release/**', '.dagboard/**']
+    paths: ['logicbricks/**', 'settings.json', 'pyenv.json', 'renv.json', 'release/**', '.dagboard/**']
   # A push GitHub delivers late or never is caught within the hour
   schedule:
     - cron: '41 * * * *'
@@ -225,9 +226,9 @@ jobs:
           python3 "$tree/release/release.py" build --out "$out"
           python3 release/release.py notes "$out/manifest.json" > "$RUNNER_TEMP/notes.md"
           mkdir -p "$assets"
-          # The wheel, the R source package, as the repo has each, the manifest, and the repo's
-          # source archive, which the dagboard.ai app pins
-          for file in "$out"/*.whl "$out"/*.tar.gz "$out/manifest.json" "$out/source.zip"; do
+          # The wheel and the pins the workers install it with, the R source package, as the repo
+          # has each, the manifest, and the repo's source archive, which the dagboard.ai app pins
+          for file in "$out"/*.whl "$out/requirements.txt" "$out"/*.tar.gz "$out/manifest.json" "$out/source.zip"; do
             [ ! -f "$file" ] || cp "$file" "$assets/"
           done
           samples=()
