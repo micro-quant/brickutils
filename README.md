@@ -1,6 +1,6 @@
 # brickutils: the utility bricks
 
-**Build intelligible apps, brick by brick.**
+**Build intelligible apps by assembling code bricks.**
 
 The standard bricks of [dagboard.ai](https://dagboard.ai/?ref=github): small Python functions that convert, pick, reshape and combine the data in a dagboard.
 
