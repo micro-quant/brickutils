@@ -1,12 +1,21 @@
 # brickutils: the utility bricks
 
+**The standard bricks of [dagboard.ai](https://dagboard.ai/?ref=github): small Python functions that convert, pick, reshape and combine the data in a dagboard.**
+
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/micro-quant/brickutils?label=release)](https://github.com/micro-quant/brickutils/releases/latest)
+[![CI](https://github.com/micro-quant/brickutils/actions/workflows/ci.yml/badge.svg?branch=aimain)](https://github.com/micro-quant/brickutils/actions/workflows/ci.yml)
+[![Discord](https://img.shields.io/badge/Discord-join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/JAra84ZFuR)
+
+**[Try them in your browser](https://dagboard.ai/?ref=github)** · **[The dagboard.ai app's repository](https://github.com/micro-quant/dagboard)**
+
 `brickutils` is the library of general-purpose bricks that every microQuant environment has. A brick is a Python function that a dagboard runs as one of its nodes. The bricks here are small building blocks:
 - they convert values between types;
 - they pick cells, rows and columns out of dataframes;
 - they reshape, filter and combine timeseries;
 - they build lists of dates.
 
-The finance examples (market data feeds, indicators, performance and statistics) are in the `examples` library. This repo is the library's home: bricks change here, and its releases publish them.
+The finance examples (market data feeds, indicators, performance and statistics) are in the `examples` library, in [micro-quant/samples](https://github.com/micro-quant/samples). This repo is the library's home: bricks change here, and its releases publish them.
 
 ## The repo
 
@@ -24,7 +33,7 @@ The repo is a dagboard.ai workspace, in the app's workspace format 4, whose libr
 ## What's in it
 
 The Python package is `logicbricks/python/brickutils/`, and a brick's name is its module path inside it.
-Dagboards refer to a brick by its environment and that path, for example `test.shared/brickutils/series.merge` in the local dev stack.
+Dagboards refer to a brick by its library and that path, for example `brickutils/series.merge` in the dagboard.ai app.
 Whatever runs the bricks puts `logicbricks/python` on Python's path, so the package imports as `brickutils` there, and bricks import each other by that name, such as `from brickutils.df.value_to_str import value_to_str`.
 
 | Folder | What's there |
@@ -37,7 +46,7 @@ Whatever runs the bricks puts `logicbricks/python` on Python's path, so the pack
 | `series/` | Timeseries: `align_ts_start`, `apply_lag`, `filter`, `filter_single`, `merge`, `multiply` and `sub_series`. `_sample.py` builds sample timeseries for fixtures and tests. |
 | `txt/` | Text: `uppercase`. |
 
-Each brick's docstring says what it does, its inputs and its output. The studio shows it, and `brickcheck.py` (below) lists every brick.
+Each brick's docstring says what it does, its inputs and its output. The app shows it with the brick.
 
 ## How a brick works
 
@@ -63,8 +72,8 @@ input_fixtures = dict(txt='ab')
   - The types are `str`, `int`, `float`, `bool`, `bytes`, `datetime.date`, `datetime.datetime`, lists such as `List[str]`, dicts with string keys, `pd.Series` and `pd.DataFrame`.
   - When `handle` returns a `TypedDict`, the brick has one output per key.
 - **The docstring is what users see.** Write it for the person building a dagboard: what the brick does, each input with its units, and the output.
-- **`input_fixtures` are sample inputs.** It is a dict at module level with a sample value for each input that has no default. The studio uses them as sample inputs, and the brick check calls the brick with them.
-- **`brick_kind = 'link'` marks a Link Brick,** a brick that is an API or data client. It runs as any brick does, and the app shows it with its own icon and group. `brick_secrets` lists the names of the secrets it reads from its environment, such as `brick_secrets = ['TWELVEDATA_API_KEY']`: names only, never values, and never as inputs. Multi-user sets them as the runtime's environment variables.
+- **`input_fixtures` are sample inputs.** It is a dict at module level with a sample value for each input that has no default. The app uses them as sample inputs.
+- **`brick_kind = 'link'` marks a Link Brick,** a brick that is an API or data client. It runs as any brick does, and the app shows it with its own icon and group. `brick_secrets` lists the names of the secrets it reads from its environment, such as `brick_secrets = ['TWELVEDATA_API_KEY']`: names only, never values, and never as inputs. microQuant's multi-user edition sets them as the runtime's environment variables.
 - **Some modules aren't listed.** The worker lists each module that has a `def handle(...)`, except:
   - files whose name starts with `_`;
   - test files: names ending in `_test.py` or starting with `test_`;
@@ -76,7 +85,7 @@ input_fixtures = dict(txt='ab')
 
 ## Timeseries
 
-A timeseries input reaches a brick in the shape faasd-worker delivers:
+A timeseries input reaches a brick in the shape the workers deliver:
 - **Index:** a `pd.Series` with a 3-level MultiIndex `(timestamp, id, field)`, such as `(2024-01-02, "AAPL", "close")`.
   - Series with one value per id, such as returns, have 2 levels: `(timestamp, id)`.
   - The OHLC feeds in `examples` emit 2 levels, `(timestamp, "id.field")`, such as `"AAPL.close"`.
@@ -101,9 +110,8 @@ Tests should use inputs in the worker's shape: several ids and fields, one ragge
 
 ## Check every brick
 
-The microQuant monorepo's multi-user dev tools check every brick the way the worker runs it, without starting the stack: they import the module, encode and decode the `input_fixtures`, call `handle` with the network blocked, and check the result against the declared type.
-Its dev stack starts a worker for this folder on port 5052, and its tools call a brick there.
-The dev tools' README says how to run both.
+The [dagboard.ai repository](https://github.com/micro-quant/dagboard) checks every brick of the release that its app pins, the way the app runs it: its Python bridge describes each brick under Pyodide, and its library's checks compute the samples that use them.
+This repo's CI runs the tests above and builds a release with `release/release.py`, as the release workflow does.
 
 ## The library in the app
 
