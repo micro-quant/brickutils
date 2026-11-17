@@ -1,6 +1,8 @@
 # brickutils: the utility bricks
 
-**The standard bricks of [dagboard.ai](https://dagboard.ai/?ref=github): small Python functions that convert, pick, reshape and combine the data in a dagboard.**
+**Build intelligible apps, brick by brick.**
+
+The standard bricks of [dagboard.ai](https://dagboard.ai/?ref=github): small Python functions that convert, pick, reshape and combine the data in a dagboard.
 
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/micro-quant/brickutils?label=release)](https://github.com/micro-quant/brickutils/releases/latest)
